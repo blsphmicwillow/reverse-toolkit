@@ -75,7 +75,7 @@ pub fn engine_for(cat: &str, name: &str) -> Option<Engine> {
         "YARA" | "YARA-X" => Yara,
         "CyberChef" | "Ciphey" => Chef,
         "Hashcat" | "John the Ripper" | "OpenSSL" | "RsaCtfTool" | "SageMath" | "libsodium" => Crack,
-        "JADX" | "Apktool" | "MobSF" | "Androguard" | "GDA" | "Objection" => Archive,
+        "JADX" | "Apktool" | "MobSF" | "Androguard" | "GDA" | "Objection" | "Oletools" => Archive,
         "Mobile Verification Toolkit" | "libimobiledevice" | "OWASP MASTG" => Archive,
         "FLOSS" => Strings,
         "Gitleaks" | "Trivy" | "Grype" | "Syft" | "Checkov" | "Prowler" | "ScoutSuite" | "Kubescape" | "Kube-bench" => Secrets,

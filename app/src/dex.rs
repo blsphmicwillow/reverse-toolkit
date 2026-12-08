@@ -104,7 +104,7 @@ fn flags(access: u32) -> String {
 
 /// field and method counts from a class_data_item.
 fn member_counts(data: &[u8], off: usize) -> Option<(usize, usize)> {
-    let (static_fields, mut p) = uleb(data, off)?;
+    let (static_fields, p) = uleb(data, off)?;
     let (instance_fields, p2) = uleb(data, p)?;
     let (direct_methods, p3) = uleb(data, p2)?;
     let (virtual_methods, mut p) = uleb(data, p3)?;

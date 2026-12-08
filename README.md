@@ -34,6 +34,8 @@ One static pass over any file produces, across tabs:
   - PE **imphash** *(pefile)* and a hash-type identifier *(hashid / hashcat-john companion)*
 - **Carve** - binwalk-style embedded-file signature scan (40+ magics) plus an ASCII entropy map
   to spot packed / encrypted regions. *(Binwalk)*
+  For UEFI firmware: volume headers, FFS files with GUID and type, and section types.
+  *(UEFITool / CHIPSEC, read side)*
 - **YARA** - a built-in rule set (injection combos, shellcode prologues, encoded PowerShell,
   C2 indicators, ransomware wording, credential access, anti-analysis, webshells, private keys)
   with match offsets. *(YARA / YARA-X, rule-shape subset)*
@@ -50,6 +52,8 @@ One static pass over any file produces, across tabs:
   For a `.dex` file: header, string/type/prototype/field/method counts and the class list with
   per-class method and field counts, access flags and superclass. *(Androguard / JADX / GDA,
   header and class pass)*
+  For an OLE document (`.doc`, `.xls`, `.ppt`, `.msi`): stream list, document type, and a VBA
+  macro project flag with the module names. *(Oletools / olevba, stream pass)*
 
 ### CyberChef (native)
 A live operation pipeline: Base64 / Base32 / Hex encode-decode, URL decode, ROT13, XOR,
@@ -104,6 +108,10 @@ Pushing a `v*` tag builds and attaches, via GitHub Actions:
 - **Linux** - `reverse-toolkit-linux-x86_64.AppImage` and a `.tar.gz`
 - **FreeBSD** - `reverse-toolkit-freebsd-x86_64.tar.gz`
 
+Each push to `main` builds the same four sets as workflow artifacts, so every commit has a
+downloadable build. Each build embeds its git commit, and the app compares it with `main`
+(see Updates).
+
 ## Install
 
 The release assets are the ones the workflow builds. The installers in [`install/`](install/)
@@ -125,6 +133,18 @@ powershell -ExecutionPolicy Bypass -File install\install.ps1 -Version v0.1.0 -In
 
 The Linux script also writes a desktop entry. The Windows script adds a Start menu shortcut
 (`-NoShortcut` turns it off). Both fail with a clear message when the CPU type has no build.
+
+## Updates
+
+The app checks GitHub on start and on demand: `Check updates` in the sidebar.
+
+- It reads the newest release with its assets, and the newest commit on `main`.
+- It compares them with the version and the git commit embedded in this build.
+- `Download for this system` saves the matching release asset (the same names as above) to your
+  Downloads folder. Linux takes the AppImage, macOS the `.app` zip, Windows the `.exe`.
+
+The app never replaces its own running binary. Close it, then run the installer or copy the new
+file over the old one.
 
 ## Tool catalog
 

@@ -11,10 +11,13 @@ mod emu;
 mod exploit;
 mod functions;
 mod ioc;
+mod office;
 mod pcap;
 mod reverse;
 mod secrets;
 mod transforms;
+mod uefi;
+mod update;
 mod yara;
 
 use gpui::{
@@ -29,6 +32,7 @@ use transforms::Op;
 const MONO: &str = "Noto Sans Mono"; // bundled (assets/fonts, OFL) so tables align on every OS
 const MAX_ROWS: usize = 600; // shortcut: plain divs per list; switch to uniform_list for bigger lists
 const INPUT_PREVIEW: usize = 8192; // bytes of a loaded file pulled into the CyberChef input
+const BUILDS_URL: &str = "https://github.com/blsphmicwillow/reverse-toolkit/actions/workflows/release.yml";
 
 /// Which analysis tab an engine lives in. The three workbench engines are separate views.
 fn tab_for(engine: Engine) -> Option<Tab> {
@@ -61,6 +65,8 @@ struct Bundle {
     secrets: Vec<secrets::Finding>,
     funcs: Vec<functions::Function>,
     dex: Option<Result<dex::DexInfo, String>>, // Some only when the file is a DEX
+    office: Option<Result<office::Document, String>>, // Some only when the file is an OLE document
+    uefi: Option<uefi::Firmware>, // Some only when the file holds UEFI firmware volumes
     ioc: ioc::Indicators,
     emu: Result<emu::Run, String>,
     data: Vec<u8>, // empty when the file is bigger than KEEP_DATA_MAX
@@ -104,10 +110,12 @@ fn build_bundle(path: PathBuf) -> Result<Bundle, String> {
     let pcap = pcap::is_pcap(&data).then(|| pcap::parse(&data, 1000));
     let archive = archive::is_zip(&data).then(|| archive::parse(&data, 1000));
     let dex = dex::is_dex(&data).then(|| dex::parse(&data, 2000));
+    let office = office::is_ole(&data).then(|| office::parse(&data, 500));
+    let uefi = uefi::is_firmware(&data).then(|| uefi::scan(&data, 200));
     if data.len() > KEEP_DATA_MAX {
         data = Vec::new();
     }
-    Ok(Bundle { report, det, carve, emap, yara, secrets, funcs, dex, ioc, emu, data, pcap, archive })
+    Ok(Bundle { report, det, carve, emap, yara, secrets, funcs, dex, office, uefi, ioc, emu, data, pcap, archive })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -148,6 +156,7 @@ enum View {
     Crack,
     Exploit,
     Coverage,
+    Updates,
 }
 
 struct Toolkit {
@@ -166,7 +175,10 @@ struct Toolkit {
     func_sel: usize,
     ex_input: String,
     pending: Option<Tab>, // engine tab to open after the file picker returns
+    updates: Option<Result<update::Status, String>>,
+    upd_msg: Option<String>,
     _job: Option<Task<()>>,
+    _upd_job: Option<Task<()>>,
 }
 
 fn button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
@@ -218,7 +230,10 @@ impl Toolkit {
             func_sel: 0,
             ex_input: String::new(),
             pending: None,
+            updates: None,
+            upd_msg: None,
             _job: None,
+            _upd_job: None,
         }
     }
 
@@ -359,12 +374,14 @@ impl Toolkit {
             ("Crack hash", "nav-crack"),
             ("Exploit kit", "nav-exploit"),
             ("Engine coverage", "nav-cov"),
+            ("Check updates", "nav-upd"),
         ] {
             side = side.child(button(id, label).bg(rgb(0x1f2530)).on_click(cx.listener(move |this, _, _, cx| match id {
                 "nav-chef" => this.go(View::Chef, cx),
                 "nav-crack" => this.go(View::Crack, cx),
                 "nav-exploit" => this.go(View::Exploit, cx),
                 "nav-cov" => this.go(View::Coverage, cx),
+                "nav-upd" => this.check_updates(true, cx),
                 _ => this.start_analysis(cx),
             })));
         }
@@ -718,6 +735,11 @@ impl Toolkit {
             .gap_2()
             .child(heading(format!("Embedded files (binwalk-style) - {}", b.carve.len())))
             .child(mono_block(hits))
+            .when_some(b.uefi.as_ref(), |d, fw| {
+                d.child(heading(format!("UEFI firmware volumes ({}) - {} files", fw.volumes.len(), fw.files.len())))
+                    .child(mono_block(uefi::describe(fw, 400)))
+                    .child(div().text_xs().text_color(rgb(0x7f8796)).child("Volumes, FFS files and section types. Compressed sections are listed but not decompressed, and no code is run."))
+            })
             .child(heading("Entropy map (long/dense bar = packed or encrypted)"))
             .child(mono_block(bars))
             .into_any_element()
@@ -781,8 +803,21 @@ impl Toolkit {
                     .into_any_element(),
             };
         }
+        if let Some(office) = &b.office {
+            return match office {
+                Err(e) => mono_block(vec![e.clone()]).into_any_element(),
+                Ok(doc) => div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(heading(format!("{} - OLE compound file", doc.kind)))
+                    .child(mono_block(office::describe(doc, MAX_ROWS)))
+                    .child(div().text_xs().text_color(rgb(0x7f8796)).child("OLE stream list only: mini streams are not extracted and VBA source is not decompiled. Macro module names come from directory entries next to the VBA storage."))
+                    .into_any_element(),
+            };
+        }
         match &b.archive {
-            None => mono_block(vec!["Not a ZIP/APK/JAR/DEX. Open a .apk, .jar, .zip, .dex or OOXML file.".into()]).into_any_element(),
+            None => mono_block(vec!["Not a ZIP/APK/JAR/DEX/OLE. Open a .apk, .jar, .zip, .dex, .doc, .xls or OOXML file.".into()]).into_any_element(),
             Some(Err(e)) => mono_block(vec![e.clone()]).into_any_element(),
             Some(Ok(a)) => {
                 let entries: Vec<String> = std::iter::once(format!("{:>12} {:>12}  {:<9} name", "comp", "uncomp", "method"))
@@ -833,6 +868,105 @@ impl Toolkit {
             .when_some(self.crack_out.clone(), |d, o| d.child(heading("Result")).child(mono_block(vec![o])))
             .child(div().text_xs().text_color(rgb(0x7f8796)).child("Dictionary first, then incremental brute (a-z0-9, <=4 chars). For authorized testing only."))
             .into_any_element()
+    }
+
+    fn check_updates(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.upd_msg = None;
+        self.updates = None;
+        if open {
+            self.go(View::Updates, cx);
+        }
+        cx.notify();
+        self._upd_job = Some(cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { update::check() }).await;
+            this.update(cx, |this, cx| {
+                this.updates = Some(res);
+                let note = match &this.updates {
+                    Some(Ok(s)) if s.update_available => Some("An update is available. Open Check updates for details.".to_string()),
+                    Some(Err(e)) => Some(format!("Update check failed: {e}")),
+                    _ => None,
+                };
+                this.status = note;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn download_update(&mut self, cx: &mut Context<Self>) {
+        let (Some(Ok(s)), Some(name)) = (self.updates.as_ref(), update::asset_name()) else {
+            self.upd_msg = Some("No downloadable asset for this system.".into());
+            return cx.notify();
+        };
+        let Some(url) = s.release.as_ref().and_then(|r| r.assets.iter().find(|a| a.name == name)).map(|a| a.url.clone()) else {
+            self.upd_msg = Some(format!(
+                "The latest release has no asset named {name}. Builds for main are under Actions: {BUILDS_URL}"
+            ));
+            return cx.notify();
+        };
+        let dest = update::download_dir().join(name);
+        self.upd_msg = Some(format!("Downloading {} to {}", name, dest.display()));
+        cx.notify();
+        let dest2 = dest.clone();
+        self._upd_job = Some(cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { update::download(&url, &dest2) }).await;
+            this.update(cx, |this, cx| {
+                this.upd_msg = Some(match res {
+                    Ok(n) => format!("Saved {n} bytes to {}. Close the app, then install it with install/install.sh or by replacing the binary.", dest.display()),
+                    Err(e) => format!("Download failed: {e}"),
+                });
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn render_updates(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut pane = div()
+            .id("updates")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(self.back(cx))
+                    .child(button("upd-again", "Check again").on_click(cx.listener(|this, _, _, cx| this.check_updates(false, cx))))
+                    .child(button("upd-dl", "Download for this system").bg(rgb(0x24402f)).on_click(cx.listener(|this, _, _, cx| this.download_update(cx))))
+                    .when_some(self.updates.as_ref().and_then(|u| u.as_ref().ok()).and_then(|s| s.release.as_ref()), |d, r| {
+                        let url = r.url.clone();
+                        d.child(button("upd-page", "Open release page").on_click(move |_, _, cx| cx.open_url(&url)))
+                    })
+                    .child(button("upd-builds", "Latest builds").on_click(|_, _, cx| cx.open_url(BUILDS_URL))),
+            )
+            .child(div().text_lg().child("Updates"));
+        pane = match &self.updates {
+            None => pane.child(div().text_sm().text_color(rgb(0x7f8796)).child("Checking GitHub for the latest release and the newest commit on main...")),
+            Some(Err(e)) => pane
+                .child(div().text_sm().text_color(rgb(0xf7768e)).child(e.clone()))
+                .child(div().text_xs().text_color(rgb(0x7f8796)).child("If the rate limit is hit, set GITHUB_TOKEN and check again.")),
+            Some(Ok(s)) => pane.child(mono_block(update::summary(s))).child(
+                div()
+                    .text_sm()
+                    .text_color(if s.update_available { rgb(0x9ece6a) } else { rgb(0xa8adb8) })
+                    .child(if s.update_available { "Update available." } else { "This build matches the latest release on main." }),
+            ),
+        };
+        if let Some(msg) = &self.upd_msg {
+            pane = pane.child(heading("Download")).child(mono_block(vec![msg.clone()]));
+        }
+        pane.child(
+            div()
+                .text_xs()
+                .text_color(rgb(0x7f8796))
+                .child("The updater never replaces a running binary. It saves the release asset for this system so you can close the app and install it."),
+        )
+        .into_any_element()
     }
 
     fn render_coverage(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1046,6 +1180,7 @@ impl Render for Toolkit {
             View::Crack => self.render_crack(cx),
             View::Exploit => self.render_exploit(cx),
             View::Coverage => self.render_coverage(cx),
+            View::Updates => self.render_updates(cx),
         };
         let search = if self.query.is_empty() { "Type to filter . owner/repo Enter reverses".to_string() } else { format!("Filter: {}|  ({shown})", self.query) };
         let file = self.file.as_ref().and_then(|p| p.file_name()).map_or("no file (drop one here)".into(), |n| n.to_string_lossy().to_string());
@@ -1083,6 +1218,9 @@ impl Render for Toolkit {
                             .child(div().text_lg().flex_none().child("Reverse Toolkit"))
                             .child(button("open", "Open file... (Ctrl+O)").on_click(cx.listener(|this, _, _, cx| this.open_file(cx))))
                             .child(div().text_sm().text_color(rgb(0xa8adb8)).flex_none().child(file))
+                            .when(self.updates.as_ref().is_some_and(|u| u.as_ref().is_ok_and(|s| s.update_available)), |d| {
+                                d.child(button("upd-badge", "Update available").bg(rgb(0x24402f)).on_click(cx.listener(|this, _, _, cx| this.go(View::Updates, cx))))
+                            })
                             .child(div().flex_1().min_w(px(0.)).overflow_hidden().flex().justify_end().text_sm().text_color(rgb(0xa8adb8)).child(search)),
                     )
                     .when_some(self.status.clone(), |d, s| d.child(div().px_4().py_1().text_sm().bg(rgb(0x2a2414)).text_color(rgb(0xe0af68)).child(s)))
@@ -1112,6 +1250,7 @@ fn main() {
                     if let Some(p) = arg {
                         t.set_file(p, cx);
                     }
+                    t.check_updates(false, cx);
                     t
                 })
             },
