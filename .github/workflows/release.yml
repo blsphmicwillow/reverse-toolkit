@@ -102,12 +102,15 @@ jobs:
           usesh: true
           prepare: |
             pkg install -y curl pkgconf libxkbcommon libxcb wayland vulkan-loader fontconfig freetype2 alsa-lib
-            for p in libX11 xorgproto xcb-util libXcursor libXrandr; do pkg install -y "$p" || echo "optional package $p not available"; done
+            # aws-lc-sys (the TLS backend of ureq) builds with cmake, and the FreeBSD base has none.
+            for p in cmake ninja perl5 libX11 xorgproto xcb-util libXcursor libXrandr; do pkg install -y "$p" || echo "optional package $p not available"; done
             curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           run: |
             . "$HOME/.cargo/env"
             cd app
-            cargo build --release
+            pkg-config --modversion xkbcommon wayland-client xcb alsa fontconfig freetype2 || true
+            cmake --version || true
+            cargo build --release > /tmp/build.log 2>&1 || { echo "=== cargo build failed ==="; tail -n 120 /tmp/build.log; exit 1; }
             tar czf reverse-toolkit-freebsd-x86_64.tar.gz -C target/release reverse-toolkit
       - uses: actions/upload-artifact@v4
         with: { name: freebsd, path: app/reverse-toolkit-freebsd-x86_64.tar.gz }
