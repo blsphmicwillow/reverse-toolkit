@@ -110,7 +110,14 @@ jobs:
             cd app
             pkg-config --modversion xkbcommon wayland-client xcb alsa fontconfig freetype2 || true
             cmake --version || true
-            cargo build --release > /tmp/build.log 2>&1 || { echo "=== cargo build failed ==="; tail -n 120 /tmp/build.log; exit 1; }
+            cargo build --release > /tmp/build.log 2>&1 || {
+              echo "=== cargo build failed ==="
+              tail -n 120 /tmp/build.log
+              # The job log needs admin rights, the annotation does not: publish the first error block.
+              msg=$(sed -n '/^error/,+12p' /tmp/build.log | head -c 900 | tr '\n' '~')
+              echo "::error::freebsd cargo: $msg"
+              exit 1
+            }
             tar czf reverse-toolkit-freebsd-x86_64.tar.gz -C target/release reverse-toolkit
       - uses: actions/upload-artifact@v4
         with: { name: freebsd, path: app/reverse-toolkit-freebsd-x86_64.tar.gz }
