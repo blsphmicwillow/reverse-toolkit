@@ -1,5 +1,5 @@
 #!/bin/sh
-# Reverse Toolkit (REA) — automatic Ghidra headless setup
+# Reverse Toolkit (REA) - automatic Ghidra headless setup
 # usage: tool/ghidra_setup.sh <binary_or_jar> <project_dir>
 set -e
 if [ -z "$1" ] || [ -z "$2" ]; then

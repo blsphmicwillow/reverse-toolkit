@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""Reverse Engineer Anything (REA) helper: XOR-decrypt an injector JS blob.
+"""Reverse Toolkit (REA) helper: XOR decrypt an injector JS blob.
 
 usage: rebuild_injector.py <blob_path> <out_path> [--key <key>]
 """
+
 import sys
 from pathlib import Path
 
-DEFAULT_KEY = b"Sw4p_K3y_2026_XoR!"
+DEFAULT_KEY = b"Sw4p_K3y_2026_XoR_!"
+
 
 def main() -> None:
     args = sys.argv[1:]
     if len(args) < 2:
-        print(__doc__); sys.exit(2)
+        print(__doc__)
+        sys.exit(2)
     blob_path, out_path = args[0], args[1]
     key = DEFAULT_KEY
     if "--key" in args:
@@ -21,5 +24,6 @@ def main() -> None:
     Path(out_path).write_bytes(dec)
     print(f"wrote {out_path} ({len(dec)} bytes)")
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     main()
