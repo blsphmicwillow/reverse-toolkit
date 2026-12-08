@@ -1,19 +1,25 @@
 #!/usr/bin/env python3
-"""Rebuild helper: XOR-decrypt the Discord injector JS blob.
+"""Reverse Engineer Anything (REA) helper: XOR-decrypt an injector JS blob.
 
-Static use only. The blob is XORed with the repeating key:
-  key = b"Sw4p_K3y_2026_XoR!"
+usage: rebuild_injector.py <blob_path> <out_path> [--key <key>]
 """
 import sys
 from pathlib import Path
 
-KEY = b"Sw4p_K3y_2026_XoR!"
+DEFAULT_KEY = b"Sw4p_K3y_2026_XoR!"
 
-def main(blob_path: str, out_path: str) -> None:
+def main() -> None:
+    args = sys.argv[1:]
+    if len(args) < 2:
+        print(__doc__); sys.exit(2)
+    blob_path, out_path = args[0], args[1]
+    key = DEFAULT_KEY
+    if "--key" in args:
+        key = args[args.index("--key") + 1].encode()
     data = Path(blob_path).read_bytes()
-    dec = bytes(c ^ KEY[i % len(KEY)] for i, c in enumerate(data))
+    dec = bytes(c ^ key[i % len(key)] for i, c in enumerate(data))
     Path(out_path).write_bytes(dec)
     print(f"wrote {out_path} ({len(dec)} bytes)")
 
 if __name__ == '__main__':
-    main(sys.argv[1], sys.argv[2])
+    main()
