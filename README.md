@@ -16,27 +16,49 @@ EgeberkCraft malware chain, as performed during the analysis of
    `defineAllClasses()`.
 3. **Dump** all inner classes (main + `$n` + nested) to a flat class directory.
 4. **Decompile** the dumped classes with CFR.
-5. **Strip comments** from the CFR output while preserving string/char/text literals.
-6. **Decrypt** the embedded Discord injector JS (XOR, repeating key `Sw4p_K3y_2026_XoR!`).
+5. **Strip comments** from the CFR output while preserving string/char/text literals
+   (`strip_comments.py`).
+6. **Decrypt** the embedded Discord injector JS (XOR, repeating key `Sw4p_K3y_2026_XoR!`
+   via `rebuild_injector.py`).
 
 The tool is a set of reproducible, static-analysis helpers. It does **not**
 execute any malware.
+
+## Toolkit layout
+
+```
+ecraft-rebuild-tool/
+├── README.md               # this file
+├── install/
+│   ├── install.sh          # Linux / macOS prerequisite checks
+│   └── install.ps1         # Windows prerequisite checks
+├── rebuild/
+│   ├── README-REBUILD.md  # full rebuild instructions, danger notes, verification anchors
+│   ├── rebuild_vault.py   # AES-GCM + GZIP + container decrypt / class dump
+│   └── rebuild_injector.py# XOR decrypt of the Discord injector blob
+├── src/                    # clean (comment-free) reconstructed sources
+│   ├── ipXbvnlzAGCN.clean.java
+│   ├── VaultBoot_clean.java
+│   ├── SwapFabricMod_clean.java
+│   └── SwapForgeMod_clean.java
+└── strip_comments.py      # CFR comment stripper (string/char/text aware)
+```
 
 ## Install
 
 ### Linux / macOS
 
 ```sh
-git clone https://github.com/<OWNER>/ecraft-rebuild.git
-cd ecraft-rebuild
+git clone https://github.com/blsphmicwillow/reverse-engineer-applications.git
+cd reverse-engineer-applications
 ./install/install.sh
 ```
 
 ### Windows (PowerShell)
 
 ```powershell
-git clone https://github.com/<OWNER>/ecraft-rebuild.git
-cd ecraft-rebuild
+git clone https://github.com/blsphmicwillow/reverse-engineer-applications.git
+cd reverse-engineer-applications
 .\install\install.ps1
 ```
 
@@ -45,8 +67,7 @@ Java 17, CFR, and Python 3 with the `cryptography` package.
 
 ## Build from source
 
-Requires: Go or Rust or Node (implementation language choice), Java 17, CFR 0.152,
-Python 3 + `cryptography`.
+Requires: Java 17, CFR 0.152, Python 3 + `cryptography`.
 
 ```sh
 # 1. extract sample
@@ -56,17 +77,17 @@ unzip -o /home/willow/Downloads/EgeberkCraft.zip -d /tmp/ecraft
 unzip -o /tmp/ecraft/overrides/mods/EgeberkCraft.jar 'META-INF/m/*' -d /tmp/ecraft/x
 
 # 3. decrypt + dump classes
-python3 rebuild/rebuild_vault.py /tmp/ecraft/x/META-INF/m/r.bin /tmp/ecraft/rebuilt_classes
+python3 tool/rebuild_vault.py /tmp/ecraft/x/META-INF/m/r.bin /tmp/ecraft/rebuilt_classes
 
 # 4. decompile
 jar cf /tmp/ecraft/rebuilt.jar -C /tmp/ecraft/rebuilt_classes .
 java -jar /tmp/opencode/cfr.jar /tmp/ecraft/rebuilt.jar --outputdir /tmp/ecraft/rebuilt_src --comments false
 
 # 5. strip comments
-python3 strip_comments.py <cfr_out> <clean_out>
+python3 tool/strip_comments.py <cfr_out> <clean_out>
 
 # 6. decrypt injector
-python3 rebuild/rebuild_injector.py <blob> <out.js>
+python3 tool/rebuild_injector.py <blob> <out.js>
 ```
 
 ## Rebuild kit
@@ -83,6 +104,7 @@ and the rebuild documentation/scripts:
 - `rebuild/README-REBUILD.md`
 - `rebuild/rebuild_vault.py`
 - `rebuild/rebuild_injector.py`
+- `strip_comments.py`
 
 ## Danger
 
