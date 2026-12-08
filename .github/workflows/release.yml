@@ -110,12 +110,17 @@ jobs:
             cd app
             pkg-config --modversion xkbcommon wayland-client xcb alsa fontconfig freetype2 || true
             cmake --version || true
+            ls /usr/local/lib/libxkbcommon* /usr/local/lib/libxcb.so* 2>&1 || true
+            export LIBRARY_PATH=/usr/local/lib
+            export RUSTFLAGS="-L/usr/local/lib"
             cargo build --release > /tmp/build.log 2>&1 || {
               echo "=== cargo build failed ==="
               tail -n 120 /tmp/build.log
-              # The job log needs admin rights, the annotation does not: publish the first error block.
-              msg=$(sed -n '/^error/,+12p' /tmp/build.log | head -c 900 | tr '\n' '~')
+              # The job log needs admin rights, the annotation does not: publish the error details.
+              msg=$(sed -n '/^error/,+12p' /tmp/build.log | head -c 700 | tr '\n' '~')
               echo "::error::freebsd cargo: $msg"
+              links=$(grep -E "cannot find -l|undefined reference to|ld: error|ld-elf|error: aborting" /tmp/build.log | head -6 | tr '\n' '~')
+              echo "::error::freebsd linker: $links"
               exit 1
             }
             tar czf reverse-toolkit-freebsd-x86_64.tar.gz -C target/release reverse-toolkit
