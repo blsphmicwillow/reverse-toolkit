@@ -47,6 +47,9 @@ One static pass over any file produces, across tabs:
   Volatility / MemProcFS, offline read side)*
 - **Archive** - for ZIP / APK / JAR / IPA / OOXML: central-directory listing and mobile/Java
   triage (AndroidManifest, DEX count, native-lib ABIs, manifest). *(Apktool / JADX / MobSF triage)*
+  For a `.dex` file: header, string/type/prototype/field/method counts and the class list with
+  per-class method and field counts, access flags and superclass. *(Androguard / JADX / GDA,
+  header and class pass)*
 
 ### CyberChef (native)
 A live operation pipeline: Base64 / Base32 / Hex encode-decode, URL decode, ROT13, XOR,
@@ -101,6 +104,28 @@ Pushing a `v*` tag builds and attaches, via GitHub Actions:
 - **Linux** - `reverse-toolkit-linux-x86_64.AppImage` and a `.tar.gz`
 - **FreeBSD** - `reverse-toolkit-freebsd-x86_64.tar.gz`
 
+## Install
+
+The release assets are the ones the workflow builds. The installers in [`install/`](install/)
+download the same files from GitHub and install them for the current user.
+
+Linux, macOS and FreeBSD:
+
+```sh
+sh install/install.sh                 # latest release, ~/.local/bin (Linux, FreeBSD)
+sh install/install.sh --version v0.1.0 --prefix ~/.local
+```
+
+Windows:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install\install.ps1
+powershell -ExecutionPolicy Bypass -File install\install.ps1 -Version v0.1.0 -InstallDir C:\Tools\ReverseToolkit
+```
+
+The Linux script also writes a desktop entry. The Windows script adds a Start menu shortcut
+(`-NoShortcut` turns it off). Both fail with a clear message when the CPU type has no build.
+
 ## Tool catalog
 
 The full 148-tool catalog lives in [`app/catalog.txt`](app/catalog.txt), grouped into 15 categories
@@ -134,8 +159,8 @@ are for authorized testing). Use it on software and data you own or are authoris
 
 ## Legacy
 
-The original Python REA pipeline (`tool/`, `rebuild/`, `src/`, `install/`) remains in the repository
-for reference; the Rust app in `app/` is the current tool.
+The original Python REA pipeline (`tool/`, `rebuild/`, `src/`) remains in the repository for
+reference; the Rust app in `app/` is the current tool. `install/` now installs the release build.
 
 ## License
 

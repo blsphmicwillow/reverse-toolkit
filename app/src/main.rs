@@ -6,6 +6,7 @@ mod carve;
 mod catalog;
 mod crack;
 mod detect;
+mod dex;
 mod emu;
 mod exploit;
 mod functions;
@@ -59,6 +60,7 @@ struct Bundle {
     yara: Vec<yara::Match>,
     secrets: Vec<secrets::Finding>,
     funcs: Vec<functions::Function>,
+    dex: Option<Result<dex::DexInfo, String>>, // Some only when the file is a DEX
     ioc: ioc::Indicators,
     emu: Result<emu::Run, String>,
     data: Vec<u8>, // empty when the file is bigger than KEEP_DATA_MAX
@@ -101,10 +103,11 @@ fn build_bundle(path: PathBuf) -> Result<Bundle, String> {
     let secrets = secrets::scan(&data, 500);
     let pcap = pcap::is_pcap(&data).then(|| pcap::parse(&data, 1000));
     let archive = archive::is_zip(&data).then(|| archive::parse(&data, 1000));
+    let dex = dex::is_dex(&data).then(|| dex::parse(&data, 2000));
     if data.len() > KEEP_DATA_MAX {
         data = Vec::new();
     }
-    Ok(Bundle { report, det, carve, emap, yara, secrets, funcs, ioc, emu, data, pcap, archive })
+    Ok(Bundle { report, det, carve, emap, yara, secrets, funcs, dex, ioc, emu, data, pcap, archive })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -765,8 +768,21 @@ impl Toolkit {
     }
 
     fn tab_archive(&self, b: &Bundle) -> AnyElement {
+        if let Some(dex) = &b.dex {
+            return match dex {
+                Err(e) => mono_block(vec![e.clone()]).into_any_element(),
+                Ok(info) => div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(heading(format!("Android DEX - {} classes", info.classes.len())))
+                    .child(mono_block(dex::describe(info, MAX_ROWS)))
+                    .child(div().text_xs().text_color(rgb(0x7f8796)).child("Header, type table and class list. Method bodies are not decompiled; use the Functions tab for native code."))
+                    .into_any_element(),
+            };
+        }
         match &b.archive {
-            None => mono_block(vec!["Not a ZIP/APK/JAR. Open a .apk, .jar, .zip or OOXML file.".into()]).into_any_element(),
+            None => mono_block(vec!["Not a ZIP/APK/JAR/DEX. Open a .apk, .jar, .zip, .dex or OOXML file.".into()]).into_any_element(),
             Some(Err(e)) => mono_block(vec![e.clone()]).into_any_element(),
             Some(Ok(a)) => {
                 let entries: Vec<String> = std::iter::once(format!("{:>12} {:>12}  {:<9} name", "comp", "uncomp", "method"))
