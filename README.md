@@ -1,60 +1,59 @@
-# Reverse Engineer Anything (REA) Toolkit
+# Reverse Toolkit
 
-A static reverse-engineering toolkit that **automatically reverse engineers whatever application/binary you feed it** and produces instructions, clean source, and rebuild kits.
+**Reverse Engineer Anything (REA)** — an application that automatically reverse engineers whatever app/binary you feed it and gives you hash + full info, plus clean source and rebuild instructions.
 
 ## What it does
 
-`reverse-engineer-applications` automates the offline reconstruction pipeline for
-packed / wrapped executables and mods:
-
-1. **Decrypt** the loader payload (AES-GCM / `AES/GCM/NoPadding` + GZIP).
-2. **Parse** the custom binary class container (u16 name-length + UTF-8 name, u32
-   class-length + class bytes).
-3. **Dump** all inner classes.
-4. **Decompile** with CFR.
-5. **Strip comments** while preserving string/char/text literals.
-6. **Decrypt** embedded injector JS (XOR).
-
-Feed it the loader blob of any sample; it emits clean source and rebuild instructions.
+- **Input:** any file (packed / wrapped binary, mod jar payload, etc.)
+- **Automatic pipeline:**
+  1. Compute hashes (md5, sha1, sha256)
+  2. Decrypt loader blob (AES-GCM / GZIP) if applicable
+  3. Parse class container, dump classes
+  4. Decompile (CFR) + strip comments
+  5. Decrypt injector JS (XOR)
+  6. Emit `REA_REPORT.json` / `REA_REPORT.md` with hashes and findings
+- **Output:** clean sources, rebuild scripts, RE report.
 
 ## Install
 
-### Linux / macOS
-
 ```sh
-git clone https://github.com/blsphmicwillow/reverse-engineer-applications.git
-cd reverse-engineer-applications
+git clone https://github.com/blsphmicwillow/reverse-toolkit.git
+cd reverse-toolkit
 ./install/install.sh
 ```
 
-### Windows (PowerShell)
-
 ```powershell
-git clone https://github.com/blsphmicwillow/reverse-engineer-applications.git
-cd reverse-engineer-applications
+git clone https://github.com/blsphmicwillow/reverse-toolkit.git
+cd reverse-toolkit
 .\install\install.ps1
 ```
 
-## Build from source
-
-Requires: Java 17, CFR 0.152, Python 3 + `cryptography`.
+## Usage (app)
 
 ```sh
-python3 tool/rebuild_vault.py <loader_blob> <out_dir> --key-hex <key_hex>
-java -jar /tmp/opencode/cfr.jar <classes_dir>... --outputdir <out> --comments false
-python3 tool/strip_comments.py <in> <out>
-python3 tool/rebuild_injector.py <blob> <out.js> --key <key>
+python3 tool/reverse_tool.py <app_or_blob> <out_dir> --key-hex <key_hex>
 ```
+
+Example:
+```sh
+python3 tool/reverse_tool.py /tmp/ecraft/x/META-INF/m/r.bin /tmp/ecraft/out --key-hex <vk_hex>
+```
+
+## Automatic Ghidra setup
+
+The toolkit automates: decrypt → parse → dump → CFR decompile → comment strip → injector extract. Ghidra integration: point Ghidra at the dumped classes (`*.class`) and run CFR-equivalent decompilation; the toolkit's `rebuild/` + `tool/` scripts cover the static chain.
 
 ## Rebuild kit
 
-Clean sources + rebuild docs + helpers (see `rebuild/`, `src/`, `strip_comments.py`).
+- `src/` — clean sources
+- `rebuild/` — scripts + docs
+- `tool/` — `reverse_tool.py`, `rebuild_vault.py`, `rebuild_injector.py`, `strip_comments.py`
+- `install/` — cross-platform installers
 
 ## Danger
 
-Authorized, offline malware analysis only. Do not deploy or execute against
-systems you do not own.
+Authorized offline research only. Do not execute or deploy.
 
 ## License
 
-All rights reserved by the analysis team. Sample subject to applicable law.
+All rights reserved by the analysis team.
