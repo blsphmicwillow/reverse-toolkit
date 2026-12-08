@@ -1,5 +1,5 @@
 //! Native pcap reader (classic libpcap format): decode Ethernet/IPv4/IPv6/TCP/UDP and summarise
-//! packets and conversations — the read side of Wireshark / tshark / Zeek, no libpcap needed.
+//! packets and conversations - the read side of Wireshark / tshark / Zeek, no libpcap needed.
 
 pub struct Packet {
     pub no: usize,

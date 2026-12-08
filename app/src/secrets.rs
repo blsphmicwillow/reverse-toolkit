@@ -70,7 +70,7 @@ fn snippet(data: &[u8], off: usize, len: usize) -> String {
     let s: String = data[off..end].iter().map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' }).collect();
     // redact the middle so the UI doesn't fully leak the secret
     if s.len() > 14 {
-        format!("{}…{}", &s[..10], &s[s.len() - 4..])
+        format!("{}...{}", &s[..10], &s[s.len() - 4..])
     } else {
         s
     }
@@ -82,7 +82,7 @@ pub fn scan(data: &[u8], max: usize) -> Vec<Finding> {
     'outer: while i < data.len() {
         for (kind, block) in KEY_BLOCKS {
             if data[i..].starts_with(block) {
-                out.push(Finding { kind, offset: i, snippet: format!("{} …", String::from_utf8_lossy(block)) });
+                out.push(Finding { kind, offset: i, snippet: format!("{} ...", String::from_utf8_lossy(block)) });
                 i += block.len();
                 if out.len() >= max {
                     break 'outer;
@@ -133,6 +133,6 @@ mod tests {
     fn snippet_is_redacted() {
         let data = b"AKIAIOSFODNN7EXAMPLE ";
         let f = scan(data, 1);
-        assert!(f[0].snippet.contains('…'));
+        assert!(f[0].snippet.contains("..."));
     }
 }

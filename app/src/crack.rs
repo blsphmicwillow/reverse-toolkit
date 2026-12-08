@@ -104,7 +104,7 @@ pub fn crack(target: &str, algo: Algo, extra_words: &[String], brute_len: usize)
             }
         }
     }
-    Report { result: None, tried, method: format!("exhausted dictionary + brute(≤{brute_len})") }
+    Report { result: None, tried, method: format!("exhausted dictionary + brute(<={brute_len})") }
 }
 
 #[cfg(test)]

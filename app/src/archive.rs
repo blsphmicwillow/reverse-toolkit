@@ -73,11 +73,11 @@ pub fn parse(data: &[u8], max_entries: usize) -> Result<Archive, String> {
     let has = |n: &str| names.iter().any(|e| e == n || e.ends_with(n));
     let any = |n: &str| names.iter().any(|e| e.contains(n));
     let (kind, mut notes) = if has("AndroidManifest.xml") && any("classes.dex") {
-        ("Android APK", vec!["AndroidManifest.xml + classes.dex present → decompile DEX for Smali/Java".to_string()])
+        ("Android APK", vec!["AndroidManifest.xml + classes.dex present -> decompile DEX for Smali/Java".to_string()])
     } else if has("AndroidManifest.xml") {
         ("Android bundle", vec!["AndroidManifest.xml present".to_string()])
     } else if has("META-INF/MANIFEST.MF") && any(".class") {
-        ("Java JAR", vec!["Java classes present → decompile for source".to_string()])
+        ("Java JAR", vec!["Java classes present -> decompile for source".to_string()])
     } else if any("Payload/") && any(".app/") {
         ("iOS IPA", vec!["Payload/*.app present (iOS application archive)".to_string()])
     } else if has("[Content_Types].xml") {

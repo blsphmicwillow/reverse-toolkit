@@ -101,7 +101,7 @@ fn tree_summary(tree: &[String]) -> String {
     out.sort();
     let mut s = out.join("\n");
     if tree.len() > TREE_LIMIT {
-        s += &format!("\n… ({} more paths)", tree.len() - TREE_LIMIT);
+        s += &format!("\n... ({} more paths)", tree.len() - TREE_LIMIT);
     }
     s
 }
