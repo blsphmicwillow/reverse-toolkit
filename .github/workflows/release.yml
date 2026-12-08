@@ -92,6 +92,8 @@ jobs:
 
   freebsd:
     runs-on: ubuntu-latest
+    # A FreeBSD toolchain or package problem must not stop the release of the other platforms.
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: vmactions/freebsd-vm@v1
@@ -100,6 +102,7 @@ jobs:
           usesh: true
           prepare: |
             pkg install -y curl pkgconf libxkbcommon libxcb wayland vulkan-loader fontconfig freetype2 alsa-lib
+            for p in libX11 xorgproto xcb-util libXcursor libXrandr; do pkg install -y "$p" || echo "optional package $p not available"; done
             curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           run: |
             . "$HOME/.cargo/env"
@@ -110,7 +113,8 @@ jobs:
         with: { name: freebsd, path: app/reverse-toolkit-freebsd-x86_64.tar.gz }
 
   release:
-    if: startsWith(github.ref, 'refs/tags/')
+    # Publish the assets that exist, even if one platform job failed.
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/') }}
     needs: [windows, macos, linux, freebsd]
     runs-on: ubuntu-latest
     steps:

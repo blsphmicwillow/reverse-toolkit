@@ -112,6 +112,9 @@ Each push to `main` builds the same four sets as workflow artifacts, so every co
 downloadable build. Each build embeds its git commit, and the app compares it with `main`
 (see Updates).
 
+If one platform job fails, the release still publishes the assets that built. The failed job
+stays visible in Actions, with its log.
+
 ## Install
 
 The release assets are the ones the workflow builds. The installers in [`install/`](install/)
