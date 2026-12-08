@@ -1,0 +1,164 @@
+# Format: "## Category" starts a section; each entry is "Name | URL | optional note".
+## Reverse engineering
+Ghidra | https://gitreverse.com/NationalSecurityAgency/ghidra
+radare2 | https://gitreverse.com/radareorg/radare2
+Cutter | https://gitreverse.com/rizinorg/cutter
+Rizin | https://gitreverse.com/rizinorg/rizin
+x64dbg | https://gitreverse.com/x64dbg/x64dbg
+Frida | https://gitreverse.com/frida/frida
+angr | https://gitreverse.com/angr/angr
+ImHex | https://gitreverse.com/WerWolv/ImHex
+RetDec | https://gitreverse.com/avast/retdec
+Capstone | https://gitreverse.com/capstone-engine/capstone
+Unicorn | https://gitreverse.com/unicorn-engine/unicorn
+Keystone | https://gitreverse.com/keystone-engine/keystone
+JADX | https://gitreverse.com/skylot/jadx
+Apktool | https://gitreverse.com/iBotPeaches/Apktool
+ILSpy | https://gitreverse.com/icsharpcode/ILSpy
+Detect It Easy | https://gitreverse.com/horsicq/Detect-It-Easy
+Binary Ninja API | https://gitreverse.com/Vector35/binaryninja-api | API is open source; the main application is proprietary.
+## Pentest frameworks
+Metasploit | https://gitreverse.com/rapid7/metasploit-framework
+Nmap | https://gitreverse.com/nmap/nmap
+OWASP ZAP | https://gitreverse.com/zaproxy/zaproxy
+Nuclei | https://gitreverse.com/projectdiscovery/nuclei
+Scapy | https://gitreverse.com/secdev/scapy
+PwnTools | https://gitreverse.com/Gallopsled/pwntools
+PEDA | https://gitreverse.com/longld/peda
+Pwndbg | https://gitreverse.com/pwndbg/pwndbg
+GEF | https://gitreverse.com/hugsy/gef
+## Malware analysis
+FLARE-VM | https://gitreverse.com/mandiant/flare-vm
+REMnux | https://gitreverse.com/REMnux
+CAPE Sandbox | https://gitreverse.com/kevoreilly/CAPEv2
+YARA | https://gitreverse.com/VirusTotal/yara
+YARA-X | https://gitreverse.com/VirusTotal/yara-x
+Capa | https://gitreverse.com/mandiant/capa
+FLOSS | https://gitreverse.com/mandiant/flare-floss
+PEfile | https://gitreverse.com/erocarrera/pefile
+LIEF | https://gitreverse.com/lief-project/LIEF
+Oletools | https://gitreverse.com/decalage2/oletools
+Speakeasy | https://gitreverse.com/mandiant/speakeasy
+Qiling Framework | https://gitreverse.com/qilingframework/qiling
+## Network analysis
+Wireshark | https://gitreverse.com/wireshark/wireshark
+Zeek | https://gitreverse.com/zeek/zeek
+Suricata | https://gitreverse.com/OISF/suricata
+Bettercap | https://gitreverse.com/bettercap/bettercap
+mitmproxy | https://gitreverse.com/mitmproxy/mitmproxy
+Arkime | https://gitreverse.com/arkime/arkime
+RustScan | https://gitreverse.com/RustScan/RustScan
+Malcolm | https://gitreverse.com/cisagov/Malcolm
+## OSINT and recon
+SpiderFoot | https://gitreverse.com/smicallef/spiderfoot
+Sherlock | https://gitreverse.com/sherlock-project/sherlock
+theHarvester | https://gitreverse.com/laramies/theHarvester
+Amass | https://gitreverse.com/owasp-amass/amass
+Recon-ng | https://gitreverse.com/lanmaster53/recon-ng
+Subfinder | https://gitreverse.com/projectdiscovery/subfinder
+Maigret | https://gitreverse.com/soxoj/maigret
+OSINT Framework | https://gitreverse.com/lockfale/OSINT-Framework
+## Forensics and IR
+Volatility 3 | https://gitreverse.com/volatilityfoundation/volatility3
+Autopsy | https://gitreverse.com/sleuthkit/autopsy
+The Sleuth Kit | https://gitreverse.com/sleuthkit/sleuthkit
+Velociraptor | https://gitreverse.com/Velocidex/velociraptor
+MemProcFS | https://gitreverse.com/ufrisk/MemProcFS
+GRR | https://gitreverse.com/google/grr
+Chainsaw | https://gitreverse.com/WithSecureLabs/chainsaw
+Hayabusa | https://gitreverse.com/Yamato-Security/hayabusa
+Plaso | https://gitreverse.com/log2timeline/plaso
+CyberChef | https://gitreverse.com/gchq/CyberChef
+## Crypto and passwords
+Hashcat | https://gitreverse.com/hashcat/hashcat
+John the Ripper | https://gitreverse.com/openwall/john
+Ciphey | https://gitreverse.com/Ciphey/Ciphey
+OpenSSL | https://gitreverse.com/openssl/openssl
+RsaCtfTool | https://gitreverse.com/RsaCtfTool/RsaCtfTool
+SageMath | https://gitreverse.com/sagemath/sage
+libsodium | https://gitreverse.com/jedisct1/libsodium
+## Hardware, firmware, IoT
+Binwalk | https://gitreverse.com/ReFirmLabs/binwalk
+FirmAE | https://gitreverse.com/pr0v3rbs/FirmAE
+Firmadyne | https://gitreverse.com/firmadyne/firmadyne
+CHIPSEC | https://gitreverse.com/chipsec/chipsec
+UEFITool | https://gitreverse.com/LongSoft/UEFITool
+GNU Radio | https://gitreverse.com/gnuradio/gnuradio
+HackRF | https://gitreverse.com/greatscottgadgets/hackrf
+Proxmark3 | https://gitreverse.com/RfidResearchGroup/proxmark3
+Universal Radio Hacker | https://gitreverse.com/jopohl/urh
+OpenOCD | https://gitreverse.com/openocd-org/openocd
+## Mobile
+MobSF | https://gitreverse.com/MobSF/Mobile-Security-Framework-MobSF
+Androguard | https://gitreverse.com/androguard/androguard
+Objection | https://gitreverse.com/sensepost/objection
+GDA | https://gitreverse.com/charles2gan/GDA-android-reversing-Tool | Free tool; not necessarily fully open source.
+Mobile Verification Toolkit | https://gitreverse.com/mvt-project/mvt
+libimobiledevice | https://gitreverse.com/libimobiledevice/libimobiledevice
+OWASP MASTG | https://gitreverse.com/OWASP/owasp-mastg
+## Fuzzing and vuln research
+AFL++ | https://gitreverse.com/AFLplusplus/AFLplusplus
+LibAFL | https://gitreverse.com/AFLplusplus/LibAFL
+Honggfuzz | https://gitreverse.com/google/honggfuzz
+Syzkaller | https://gitreverse.com/google/syzkaller
+OSS-Fuzz | https://gitreverse.com/google/oss-fuzz
+Fuzzilli | https://gitreverse.com/googleprojectzero/fuzzilli
+Boofuzz | https://gitreverse.com/jtpereyda/boofuzz
+Triton | https://gitreverse.com/JonathanSalwan/Triton
+Z3 | https://gitreverse.com/Z3Prover/z3
+KLEE | https://gitreverse.com/klee/klee
+## Blue team and threat intel
+Wazuh | https://gitreverse.com/wazuh/wazuh
+Sigma | https://gitreverse.com/SigmaHQ/sigma
+MISP | https://gitreverse.com/MISP/MISP
+OpenCTI | https://gitreverse.com/OpenCTI-Platform/opencti
+MITRE ATT&CK | https://gitreverse.com/mitre/cti
+Osquery | https://gitreverse.com/osquery/osquery
+Falco | https://gitreverse.com/falcosecurity/falco
+CrowdSec | https://gitreverse.com/crowdsecurity/crowdsec
+ClamAV | https://gitreverse.com/Cisco-Talos/clamav
+## Cloud and containers
+Trivy | https://gitreverse.com/aquasecurity/trivy
+Prowler | https://gitreverse.com/prowler-cloud/prowler
+ScoutSuite | https://gitreverse.com/nccgroup/ScoutSuite
+Checkov | https://gitreverse.com/bridgecrewio/checkov
+Kubescape | https://gitreverse.com/kubescape/kubescape
+Kube-bench | https://gitreverse.com/aquasecurity/kube-bench
+Grype | https://gitreverse.com/anchore/grype
+Syft | https://gitreverse.com/anchore/syft
+Gitleaks | https://gitreverse.com/gitleaks/gitleaks
+## Practice environments
+OWASP Juice Shop | https://gitreverse.com/juice-shop/juice-shop
+DVWA | https://gitreverse.com/digininja/DVWA
+WebGoat | https://gitreverse.com/WebGoat/WebGoat
+Pwn College | https://gitreverse.com/pwncollege
+Metasploitable 3 | https://gitreverse.com/rapid7/metasploitable3
+OWASP crAPI | https://gitreverse.com/OWASP/crAPI
+## Tool collections
+Awesome Hacking | https://gitreverse.com/Hack-with-Github/Awesome-Hacking
+Awesome Security | https://gitreverse.com/sbilly/awesome-security
+Awesome Pentest | https://gitreverse.com/enaqx/awesome-pentest
+Awesome Reverse Engineering | https://gitreverse.com/tylerha97/awesome-reversing
+Awesome Malware Analysis | https://gitreverse.com/rshipp/awesome-malware-analysis
+Awesome OSINT | https://gitreverse.com/jivoi/awesome-osint
+Awesome Forensics | https://gitreverse.com/cugu/awesome-forensics
+Awesome Fuzzing | https://gitreverse.com/cpuu/awesome-fuzzing
+Awesome CTF | https://gitreverse.com/apsdehal/awesome-ctf
+Awesome Cybersecurity Blue Team | https://gitreverse.com/fabacab/awesome-cybersecurity-blueteam
+Awesome Hardware Hacking | https://gitreverse.com/LetsDefend/awesome-hardware-hacking
+Awesome Threat Intelligence | https://gitreverse.com/hslatman/awesome-threat-intelligence
+Awesome Cybersecurity Tools | https://gitreverse.com/HackHint/awesome-cybersecurity-tools
+Awesome Cyber | https://gitreverse.com/landoncrabtree/awesome-cyber
+## Research orgs
+NSA | https://gitreverse.com/NationalSecurityAgency
+Google Project Zero | https://gitreverse.com/googleprojectzero
+Mandiant | https://gitreverse.com/mandiant
+Trail of Bits | https://gitreverse.com/trailofbits
+ProjectDiscovery | https://gitreverse.com/projectdiscovery
+OWASP | https://gitreverse.com/OWASP
+MITRE | https://gitreverse.com/mitre
+Cisco Talos | https://gitreverse.com/Cisco-Talos
+CISA | https://gitreverse.com/cisagov
+NCC Group | https://gitreverse.com/nccgroup
+Microsoft Security Research | https://gitreverse.com/microsoft
+Rapid7 | https://gitreverse.com/rapid7

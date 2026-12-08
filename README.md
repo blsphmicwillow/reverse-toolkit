@@ -1,75 +1,120 @@
 # Reverse Toolkit
 
-Reverse Engineer Anything (REA) is an application that automatically reverse engineers whatever app or binary you feed it, then gives you hashes and full info, plus clean source and rebuild instructions.
+A native, cross-platform reverse-engineering workstation written in **Rust** with
+**[GPUI](https://www.gpui.rs/)** (Zed's GPU-accelerated UI). It bundles a curated catalog of
+148 reverse-engineering / security tools and reimplements the core capability of many of them
+**natively in the app** — no Python, no Java, no external binaries to install.
+
+The app source is in [`app/`](app/).
 
 ## What it does
 
-- Input: any file (packed or wrapped binary, mod jar payload, etc.)
-- Automatic pipeline:
-  1. Compute hashes (md5, sha1, sha256)
-  2. Decrypt loader blob (AES-GCM, GZIP)
-  3. Parse class container, dump classes
-  4. Decompile (CFR) and strip comments
-  5. Decrypt injector JS (XOR)
-  6. Emit REA_REPORT.json and REA_REPORT.md with hashes and findings
-- Output: clean sources, rebuild scripts, RE report.
+### Native analysis engines (`Analyze file`, or drop a file on the window)
+One static pass over any file produces, across tabs:
 
-## Install
+- **Overview** — MD5 / SHA-1 / SHA-256, size, entropy, format, architecture, entry point,
+  full section table with per-section entropy, imports, exports, libraries, and a hex view.
+  Parses ELF, PE/PE32+, Mach-O (incl. fat), archives; recognises ZIP/APK/JAR, DEX, Java class, WASM.
+  *(covers the everyday job of PEfile / LIEF / ImHex)*
+- **Disassembly** — x86 / x86-64 disassembly at the entry point. *(Capstone)*
+- **Strings** — ASCII and UTF-16LE string extraction. *(FLOSS static strings)*
+- **Detect** —
+  - packer / compiler / runtime signatures: UPX, ASPack, Themida, VMProtect, PyInstaller, Go,
+    Rust, .NET, Electron, GCC/Clang/MSVC, … *(Detect It Easy)*
+  - binary hardening: RELRO, stack canary, NX, PIE, FORTIFY, ASLR/DEP/CFG/SafeSEH, Authenticode,
+    Mach-O PIE/encryption *(pwntools checksec)*
+  - capability tags: process injection, networking, anti-debugging, persistence, crypto, … *(capa)*
+  - PE **imphash** *(pefile)* and a hash-type identifier *(hashid / hashcat-john companion)*
+- **Carve** — binwalk-style embedded-file signature scan (40+ magics) plus an ASCII entropy map
+  to spot packed / encrypted regions. *(Binwalk)*
+- **YARA** — a built-in rule set (injection combos, shellcode prologues, encoded PowerShell,
+  C2 indicators, ransomware wording, credential access, anti-analysis, webshells, private keys)
+  with match offsets. *(YARA / YARA-X, rule-shape subset)*
+- **Secrets** — hardcoded API keys / tokens / private keys (AWS, GitHub, Slack, Stripe, Google,
+  OpenAI, JWT, SSH/PGP/RSA private keys, …), redacted, with offsets. *(Gitleaks / TruffleHog)*
+- **Packets** — for `.pcap` captures: decode Ethernet / IPv4 / IPv6 / TCP / UDP, per-packet
+  summaries with TCP flags, and a conversation table. *(Wireshark / tshark / Zeek, read side)*
+- **Archive** — for ZIP / APK / JAR / IPA / OOXML: central-directory listing and mobile/Java
+  triage (AndroidManifest, DEX count, native-lib ABIs, manifest). *(Apktool / JADX / MobSF triage)*
 
-### Linux / macOS
+### CyberChef (native)
+A live operation pipeline: Base64 / Base32 / Hex encode-decode, URL decode, ROT13, XOR,
+Gunzip / Zlib / raw inflate, reverse, MD5 / SHA-1 / SHA-256. Build a recipe by clicking ops;
+output updates as you type or paste. Includes a single-byte **XOR brute-force** ranking.
+
+### Hash cracker (native)
+Dictionary (built-in list + any file you load as a wordlist) and incremental brute force for
+MD5, SHA-1, SHA-256 and NTLM, with hash-type identification. *(Hashcat / John the Ripper)*
+For authorized testing only.
+
+### GitReverse (built in)
+Click any catalog entry (or paste `owner/repo` and press Enter) to turn a GitHub repository into a
+**reverse-engineered build prompt** — the behaviour of the `gitreverse.com` service, in-app.
+It fetches the repo's metadata, README and file tree and, with `ANTHROPIC_API_KEY` set, writes the
+prompt with Claude; otherwise it emits a structured offline template. Catalog links use the
+`gitreverse.com` host so they open straight to the reversed prompt in a browser too.
+
+## Build & run
+
+Requires a recent Rust toolchain.
 
 ```sh
-git clone https://github.com/blsphmicwillow/reverse-toolkit.git
-cd reverse-toolkit
-./install/install.sh
+cd app
+cargo run --release
 ```
 
-### Windows (PowerShell)
-
-```powershell
-git clone https://github.com/blsphmicwillow/reverse-toolkit.git
-cd reverse-toolkit
-.\install\install.ps1
-```
-
-## Build from source
-
-Requires: Java 17, CFR 0.152, Python 3 with the cryptography package.
+Open a file from the toolbar, drop one on the window, or pass it on the command line:
 
 ```sh
-python3 tool/rebuild_vault.py <loader_blob> <out_dir> --key-hex <key_hex>
-java -jar <cfr.jar> <classes_dir> --outputdir <out> --comments false
-python3 tool/strip_comments.py <in> <out>
-python3 tool/rebuild_injector.py <blob> <out.js> --key <key>
+cargo run --release -- /path/to/binary
 ```
 
-## Usage
+The monospace font is embedded in the binary, so the executable is self-contained.
 
-```sh
-python3 tool/reverse_tool.py <app_or_blob> <out_dir> --key-hex <key_hex>
-```
+### Linux build dependencies
+`libxkbcommon`, `wayland`, `libxcb`, `vulkan-loader`, `fontconfig`, `freetype`, `alsa-lib`
+(see the `apt` line in [`.github/workflows/release.yml`](.github/workflows/release.yml) for exact Debian package names).
 
-Example:
+## Downloads / releases
 
-```sh
-python3 tool/reverse_tool.py /tmp/ecraft/x/META-INF/m/r.bin /tmp/ecraft/out --key-hex <vk_hex>
-```
+Pushing a `v*` tag builds and attaches, via GitHub Actions:
 
-## Automatic Ghidra setup
+- **Windows** — `reverse-toolkit-windows-x86_64.exe`
+- **macOS** — `reverse-toolkit-macos-arm64.zip` and `reverse-toolkit-macos-x86_64.zip` (`.app` bundles)
+- **Linux** — `reverse-toolkit-linux-x86_64.AppImage` and a `.tar.gz`
+- **FreeBSD** — `reverse-toolkit-freebsd-x86_64.tar.gz`
 
-The toolkit automates: decrypt, parse, dump, decompile, strip comments, extract injector. Ghidra integration uses the automatic Ghidra headless setup helper in tool/ghidra_setup.sh.
+## Tool catalog
 
-## Rebuild kit
+The full 148-tool catalog lives in [`app/catalog.txt`](app/catalog.txt), grouped into 15 categories
+(reverse engineering, pentest, malware analysis, network, OSINT, forensics, crypto, hardware/firmware,
+mobile, fuzzing, blue team, cloud/containers, practice environments, tool collections, research orgs).
+Entries whose capability is built into the app are badged `built-in` in the UI.
 
-- src/ clean sources
-- rebuild/ scripts and docs
-- tool/ reverse_tool, rebuild_vault, rebuild_injector, strip_comments, ghidra_setup
-- install/ cross-platform installers
+## Native coverage vs. the catalog
 
-## Danger
+The engines reimplement the **core capability** of many catalog tools natively in Rust
+(badged `built-in` in the UI): Capstone, pefile, LIEF, Detect It Easy, FLOSS, capa, Binwalk,
+YARA/YARA-X, CyberChef, Hashcat/John, ImHex, Gitleaks, Wireshark/Zeek (read side), Apktool/JADX
+(triage). They are focused reimplementations, not drop-in replacements — e.g. the disassembler is
+x86/x64 only, YARA is a rule-shape subset, and the pcap reader handles classic libpcap, not pcapng.
 
-Authorized offline research only. Do not deploy or execute against systems you do not own.
+Some catalog entries are multi-million-line projects or GUIs that cannot be meaningfully rebuilt in
+one app (Ghidra, radare2's full analysis, Metasploit, the Volatility memory framework, full
+decompilers, SDR stacks). For those the catalog links open the project (via `gitreverse.com`), and
+GitReverse can turn the repo into a build prompt.
+
+## Scope & safety
+
+Static analysis only — the app never executes the files you open (the hash cracker and XOR tools
+are for authorized testing). Use it on software and data you own or are authorised to analyse.
+
+## Legacy
+
+The original Python REA pipeline (`tool/`, `rebuild/`, `src/`, `install/`) remains in the repository
+for reference; the Rust app in `app/` is the current tool.
 
 ## License
 
-All rights reserved by the analysis team. Sample subject to applicable law.
+MIT for the `app/` source. The bundled Noto Sans Mono font is under the SIL Open Font License
+(see [`app/assets/fonts/NOTICE.txt`](app/assets/fonts/NOTICE.txt)).
