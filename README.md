@@ -121,14 +121,14 @@ Linux, macOS and FreeBSD:
 
 ```sh
 sh install/install.sh                 # latest release, ~/.local/bin (Linux, FreeBSD)
-sh install/install.sh --version v0.1.0 --prefix ~/.local
+sh install/install.sh --version v1.0.1 --prefix ~/.local
 ```
 
 Windows:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File install\install.ps1
-powershell -ExecutionPolicy Bypass -File install\install.ps1 -Version v0.1.0 -InstallDir C:\Tools\ReverseToolkit
+powershell -ExecutionPolicy Bypass -File install\install.ps1 -Version v1.0.1 -InstallDir C:\Tools\ReverseToolkit
 ```
 
 The Linux script also writes a desktop entry. The Windows script adds a Start menu shortcut
