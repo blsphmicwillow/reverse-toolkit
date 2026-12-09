@@ -1,1 +1,5 @@
 app/target/
+*.gguf
+models/
+llm.json
+*.part

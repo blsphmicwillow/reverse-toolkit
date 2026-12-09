@@ -14,6 +14,7 @@ mod emu;
 mod exploit;
 mod functions;
 mod ioc;
+mod llm;
 mod office;
 mod pcap;
 mod reverse;
@@ -171,6 +172,7 @@ enum View {
     Coverage,
     Updates,
     Settings,
+    Clippy,
 }
 
 struct Toolkit {
@@ -195,8 +197,15 @@ struct Toolkit {
     upd_msg: Option<String>,
     settings: Settings,
     logo: Arc<Image>,
+    clippy_input: String,
+    clippy_log: Vec<(bool, String)>, // (is_user, text), oldest first
+    clippy_engine: Option<Arc<llm::Engine>>,
+    clippy_model: Option<String>, // explicit .gguf path, else the default download
+    clippy_status: String,
+    clippy_busy: bool,
     _job: Option<Task<()>>,
     _upd_job: Option<Task<()>>,
+    _clippy_job: Option<Task<()>>,
 }
 
 /// Demangled form of a symbol for display, or the raw symbol when it is not mangled.
@@ -206,6 +215,24 @@ fn pretty_sym(s: &str) -> String {
 
 fn button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
     div().id(id.into()).px_3().py_1().rounded_md().text_sm().bg(rgb(th().surface)).hover(|d| d.bg(rgb(th().surface_hi))).cursor_pointer().child(label.into())
+}
+
+/// A small original paperclip-ish mascot drawn from primitives (we don't ship the
+/// copyrighted Clippy sprite art). Eyes widen while the model is thinking.
+fn clippy_mascot(busy: bool) -> impl IntoElement {
+    let eye = || div().w(px(7.)).h(if busy { px(9.) } else { px(7.) }).rounded_full().bg(rgb(th().text));
+    div()
+        .w(px(44.))
+        .h(px(60.))
+        .rounded_lg()
+        .border_2()
+        .border_color(rgb(th().accent))
+        .bg(rgb(th().panel))
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(div().mt_2().flex().gap_1().child(eye()).child(eye()))
+        .child(div().mt_1().w(px(16.)).h(px(20.)).rounded_md().border_2().border_color(rgb(th().accent)))
 }
 
 fn heading(t: impl Into<SharedString>) -> gpui::Div {
@@ -259,8 +286,15 @@ impl Toolkit {
             upd_msg: None,
             settings: Settings::load(),
             logo: Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../assets/kultura.png").to_vec())),
+            clippy_input: String::new(),
+            clippy_log: Vec::new(),
+            clippy_engine: None,
+            clippy_model: None,
+            clippy_status: String::new(),
+            clippy_busy: false,
             _job: None,
             _upd_job: None,
+            _clippy_job: None,
         }
     }
 
@@ -354,6 +388,7 @@ impl Toolkit {
             View::Crack => Some(&mut self.crack_input),
             View::Crypto => Some(&mut self.crypto_input),
             View::Exploit => Some(&mut self.ex_input),
+            View::Clippy => Some(&mut self.clippy_input),
             _ => None,
         };
         let is_edit = edit_target.is_some();
@@ -374,8 +409,9 @@ impl Toolkit {
             "backspace" => drop(buf.pop()),
             "enter" if matches!(self.view, View::Crack) => return self.start_crack(cx),
             "enter" if matches!(self.view, View::Crypto) => return self.solve_crypto(cx),
+            "enter" if matches!(self.view, View::Clippy) => return self.send_clippy(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Coverage) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Coverage | View::Clippy) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -403,16 +439,18 @@ impl Toolkit {
             ("Crack hash", "nav-crack"),
             ("RSA crypto", "nav-crypto"),
             ("Exploit kit", "nav-exploit"),
+            ("Clippy (AI)", "nav-clippy"),
             ("Engine coverage", "nav-cov"),
             ("Check updates", "nav-upd"),
             ("Settings", "nav-set"),
         ] {
-            let active = matches!((id, &self.view), ("nav-set", View::Settings));
+            let active = matches!((id, &self.view), ("nav-set", View::Settings) | ("nav-clippy", View::Clippy));
             side = side.child(button(id, label).bg(rgb(th().nav)).when(active, |d| d.bg(rgb(th().surface_hi)).text_color(rgb(th().text_hi))).on_click(cx.listener(move |this, _, _, cx| match id {
                 "nav-chef" => this.go(View::Chef, cx),
                 "nav-crack" => this.go(View::Crack, cx),
                 "nav-crypto" => this.go(View::Crypto, cx),
                 "nav-exploit" => this.go(View::Exploit, cx),
+                "nav-clippy" => this.go(View::Clippy, cx),
                 "nav-cov" => this.go(View::Coverage, cx),
                 "nav-upd" => this.check_updates(true, cx),
                 "nav-set" => this.go(View::Settings, cx),
@@ -1249,6 +1287,165 @@ impl Toolkit {
         cx.notify();
     }
 
+    /// Load (or reuse) the on-device model: an explicit .gguf path wins, else the default download.
+    fn ensure_engine(&mut self) -> Result<Arc<llm::Engine>, String> {
+        if let Some(e) = &self.clippy_engine {
+            return Ok(e.clone());
+        }
+        let paths = llm::resolve(self.clippy_model.as_deref())?;
+        let eng = Arc::new(llm::Engine::load(&paths)?);
+        self.clippy_engine = Some(eng.clone());
+        Ok(eng)
+    }
+
+    fn send_clippy(&mut self, cx: &mut Context<Self>) {
+        if self.clippy_busy {
+            return;
+        }
+        let text = self.clippy_input.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let engine = match self.ensure_engine() {
+            Ok(e) => e,
+            Err(e) => {
+                self.clippy_status = e;
+                return cx.notify();
+            }
+        };
+        self.clippy_log.push((true, text));
+        self.clippy_input.clear();
+        self.clippy_busy = true;
+        self.clippy_status = "Clippy is thinking (running locally)...".into();
+        let history = self.clippy_log.clone();
+        cx.notify();
+        self._clippy_job = Some(cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { engine.reply(&history) }).await;
+            this.update(cx, |this, cx| {
+                this.clippy_busy = false;
+                match res {
+                    Ok(reply) => {
+                        this.clippy_log.push((false, reply));
+                        this.clippy_status.clear();
+                    }
+                    Err(e) => this.clippy_status = format!("Clippy failed: {e}"),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn download_clippy_model(&mut self, cx: &mut Context<Self>) {
+        if self.clippy_busy {
+            return;
+        }
+        self.clippy_busy = true;
+        self.clippy_status = "Downloading Llama 3.2 1B (~0.8 GB), one time; then fully offline...".into();
+        cx.notify();
+        self._clippy_job = Some(cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { llm::download_default().and_then(|p| llm::Engine::load(&p)) }).await;
+            this.update(cx, |this, cx| {
+                this.clippy_busy = false;
+                match res {
+                    Ok(eng) => {
+                        this.clippy_engine = Some(Arc::new(eng));
+                        this.clippy_model = None;
+                        this.clippy_status = "Model ready. Ask Clippy anything.".into();
+                    }
+                    Err(e) => this.clippy_status = format!("Download failed: {e}"),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn pick_clippy_model(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = rx.await {
+                if let Some(p) = paths.pop() {
+                    this.update(cx, |this, cx| {
+                        this.clippy_model = Some(p.to_string_lossy().into_owned());
+                        this.clippy_engine = None;
+                        match this.ensure_engine() {
+                            Ok(_) => this.clippy_status = "Model loaded. Ask Clippy anything.".into(),
+                            Err(e) => this.clippy_status = e,
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn render_clippy(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut convo = div().flex().flex_col().gap_2();
+        if self.clippy_log.is_empty() {
+            convo = convo.child(div().text_sm().text_color(rgb(th().muted)).child("It looks like you're reverse-engineering something. Ask me anything - I run entirely on your machine."));
+        }
+        for (is_user, text) in &self.clippy_log {
+            let (who, bg) = if *is_user { ("You", th().surface) } else { ("Clippy", th().panel) };
+            convo = convo.child(
+                div()
+                    .p_2()
+                    .rounded_md()
+                    .bg(rgb(bg))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(rgb(th().accent)).child(who))
+                    .child(div().text_sm().text_color(rgb(th().text)).child(text.clone())),
+            );
+        }
+        div()
+            .id("clippy")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(clippy_mascot(self.clippy_busy))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_lg().text_color(rgb(th().text_hi)).child("Clippy - native assistant"))
+                            .child(div().text_sm().text_color(rgb(th().muted)).child("On-device LLM (candle, pure Rust). No cloud, no API; nothing leaves your machine.")),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(button("clippy-send", "Send (Enter)").bg(rgb(th().good_bg)).on_click(cx.listener(|t, _, _, cx| t.send_clippy(cx))))
+                    .child(button("clippy-dl", "Download model (~0.8 GB)").on_click(cx.listener(|t, _, _, cx| t.download_clippy_model(cx))))
+                    .child(button("clippy-pick", "Load .gguf...").on_click(cx.listener(|t, _, _, cx| t.pick_clippy_model(cx))))
+                    .when(!self.clippy_log.is_empty(), |d| {
+                        d.child(button("clippy-clear", "Clear chat").on_click(cx.listener(|t, _, _, cx| {
+                            t.clippy_log.clear();
+                            cx.notify();
+                        })))
+                    }),
+            )
+            .when(!self.clippy_status.is_empty(), |d| d.child(div().text_sm().text_color(rgb(th().warn)).child(self.clippy_status.clone())))
+            .child(convo)
+            .child(heading("Message - type or Ctrl+V, then Enter"))
+            .child(mono_block(vec![format!("{}|", self.clippy_input)]))
+            .child(div().pt_2().text_xs().text_color(rgb(th().dim)).child("Ported in spirit from felixrieseberg/clippy. The model runs locally; the first reply loads the weights and may take a few seconds."))
+            .into_any_element()
+    }
+
     fn render_crypto(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("crypto")
@@ -1451,6 +1648,7 @@ impl Render for Toolkit {
             View::Coverage => self.render_coverage(cx),
             View::Updates => self.render_updates(cx),
             View::Settings => self.render_settings(cx),
+            View::Clippy => self.render_clippy(cx),
         };
         let search = if self.query.is_empty() { "Type to filter . owner/repo Enter reverses".to_string() } else { format!("Filter: {}|  ({shown})", self.query) };
         let file = self.file.as_ref().and_then(|p| p.file_name()).map_or("no file (drop one here)".into(), |n| n.to_string_lossy().to_string());

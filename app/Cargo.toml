@@ -16,6 +16,10 @@ sha1 = "0.10"
 md-5 = "0.10"
 md4 = "0.10"
 flate2 = "1"
+# Native, on-device LLM (Clippy assistant). Pure-Rust inference, no cloud API.
+candle-core = "0.9"
+candle-transformers = "0.9"
+tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
 
 [profile.release]
 strip = true
