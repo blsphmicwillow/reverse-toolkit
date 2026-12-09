@@ -52,7 +52,7 @@ jobs:
             <key>CFBundleExecutable</key><string>reverse-toolkit</string>
             <key>CFBundleIconFile</key><string>icon</string>
             <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>1.0.2</string>
+            <key>CFBundleShortVersionString</key><string>$(grep -m1 "^version" Cargo.toml | cut -d\" -f2)</string>
             <key>NSHighResolutionCapable</key><true/>
           </dict></plist>
           PLIST
