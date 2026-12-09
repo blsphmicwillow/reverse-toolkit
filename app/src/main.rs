@@ -6,6 +6,7 @@ mod carve;
 mod catalog;
 mod crack;
 mod crypto;
+mod demangle;
 mod detect;
 mod dex;
 mod emu;
@@ -191,6 +192,11 @@ struct Toolkit {
     logo: Arc<Image>,
     _job: Option<Task<()>>,
     _upd_job: Option<Task<()>>,
+}
+
+/// Demangled form of a symbol for display, or the raw symbol when it is not mangled.
+fn pretty_sym(s: &str) -> String {
+    demangle::demangle(s).unwrap_or_else(|| s.to_string())
 }
 
 fn button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
@@ -618,9 +624,9 @@ impl Toolkit {
             .child(heading(format!("Libraries ({})", r.libraries.len())))
             .child(mono_block(capped(&r.libraries)))
             .child(heading(format!("Imports ({})", r.imports.len())))
-            .child(mono_block(capped(&r.imports)))
+            .child(mono_block(capped(&r.imports.iter().map(|s| pretty_sym(s)).collect::<Vec<_>>())))
             .child(heading(format!("Exports ({})", r.exports.len())))
-            .child(mono_block(capped(&r.exports)))
+            .child(mono_block(capped(&r.exports.iter().map(|s| pretty_sym(s)).collect::<Vec<_>>())))
             .child(heading("Hex (first 512 bytes)"))
             .child(mono_block(r.hex.clone()))
             .into_any_element()
@@ -660,13 +666,13 @@ impl Toolkit {
                         this.func_sel = i;
                         cx.notify();
                     }))
-                    .child(format!("{:<24} {:>#12x} {:>7}  {}", f.name, f.addr, f.size, if f.symbol { "symbol" } else { "prologue" })),
+                    .child(format!("{:>#12x} {:>7}  {:<8}  {}", f.addr, f.size, if f.symbol { "symbol" } else { "prologue" }, pretty_sym(&f.name))),
             );
         }
         let f = &b.funcs[sel];
         let callers = functions::callers(&b.data, &b.report.arch, f.addr);
         let header = vec![
-            format!("Function  {}  at {:#x}  ({} bytes, {})", f.name, f.addr, f.size, if f.symbol { "symbol" } else { "prologue sweep" }),
+            format!("Function  {}  at {:#x}  ({} bytes, {})", pretty_sym(&f.name), f.addr, f.size, if f.symbol { "symbol" } else { "prologue sweep" }),
             format!("Callers   {}", if callers.is_empty() { "(none found)".to_string() } else { callers.iter().take(40).map(|c| format!("{c:#x}")).collect::<Vec<_>>().join(", ") }),
             format!("Found {} functions: {from_symbols} from symbols, {} from prologues", b.funcs.len(), b.funcs.len() - from_symbols),
         ];
