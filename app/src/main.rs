@@ -28,7 +28,7 @@ mod ioc;
 mod claude;
 mod clippy;
 mod chatimport;
-mod openrouter;
+mod providers;
 mod knowledge;
 mod llm;
 mod net;
@@ -2210,21 +2210,24 @@ impl Toolkit {
             self.clippy_status = "Saved Claude API key removed from this device.".into();
             return cx.notify();
         }
-        if let Some(key) = text.strip_prefix("/orkey ") {
-            self.clippy_status = match openrouter::save_key(key) {
+        if let Some(key) = text.strip_prefix("/aikey ") {
+            let prov = self.settings.clippy_provider;
+            let name = providers::PROVIDERS[prov.min(providers::PROVIDERS.len() - 1)].name;
+            self.clippy_status = match providers::save_key(prov, key) {
                 Ok(()) => {
                     self.settings.clippy_openrouter = true;
                     self.settings.clippy_claude = false;
                     self.settings.save();
-                    "OpenRouter key saved on this device (owner-only file). Clippy now answers through OpenRouter.".into()
+                    format!("{name} key saved on this device (owner-only file). Clippy now answers through {name}.")
                 }
                 Err(e) => format!("Key not saved: {e}"),
             };
             return cx.notify();
         }
-        if text == "/orforget" {
-            openrouter::forget_key();
-            self.clippy_status = "Saved OpenRouter key removed from this device.".into();
+        if text == "/aiforget" {
+            let prov = self.settings.clippy_provider;
+            providers::forget_key(prov);
+            self.clippy_status = format!("Saved {} key removed from this device.", providers::PROVIDERS[prov.min(providers::PROVIDERS.len() - 1)].name);
             return cx.notify();
         }
         // an attached file analysis travels with this one message
@@ -2302,17 +2305,18 @@ impl Toolkit {
         enum Backend {
             Local(Arc<llm::Engine>),
             Claude(usize, usize),
-            OpenRouter(usize),
+            Cloud(usize, usize),
         }
         let backend = if self.settings.clippy_openrouter {
-            if !openrouter::have_key() {
-                self.clippy_status = "No OpenRouter key. Type /orkey followed by your key and press Enter (or set OPENROUTER_API_KEY), or switch backend.".into();
+            let prov = self.settings.clippy_provider;
+            if !providers::have_key(prov) {
+                self.clippy_status = format!("No {} key. Type /aikey followed by your key and press Enter (or set its environment variable), or switch backend.", providers::PROVIDERS[prov.min(providers::PROVIDERS.len() - 1)].name);
                 if self.clippy_input.is_empty() {
                     self.clippy_input = text;
                 }
                 return cx.notify();
             }
-            Backend::OpenRouter(self.settings.clippy_or_model)
+            Backend::Cloud(prov, self.settings.clippy_or_model)
         } else if self.settings.clippy_claude {
             if !claude::credentials() {
                 self.clippy_status = "No Claude API key. Type /key followed by your key and press Enter (or set ANTHROPIC_API_KEY), or switch to Local.".into();
@@ -2390,7 +2394,7 @@ impl Toolkit {
                     match backend {
                         Backend::Local(e) => e.reply_live(&system, &history, &live),
                         Backend::Claude(m, ef) => claude::reply_live(m, ef, &system, &history, &live),
-                        Backend::OpenRouter(m) => openrouter::reply_live(m, &system, &history, &live),
+                        Backend::Cloud(prov, m) => providers::reply_live(prov, m, &system, &history, &live),
                     }
                 })
                 .await;
@@ -2640,20 +2644,27 @@ impl Toolkit {
                 })))
             });
         remote = remote.child(effort).child(auth_row).child(div().px_3().text_xs().text_color(rgb(th().dim)).child("Sign-in opens Anthropic's own page; paste the code back with /login <code>. Or type /key <api key>."));
-        let mut orouter = div().flex().flex_col().child(heading("OpenRouter (one key, many providers; messages are sent to OpenRouter and the chosen model)"));
-        for (i, (_, name)) in openrouter::MODELS.iter().enumerate() {
-            orouter = orouter.child(row(SharedString::from(format!("cm-or-{i}")), (*name).to_string(), String::new(), use_or && self.settings.clippy_or_model == i).on_click(cx.listener(move |t, _, _, cx| {
-                t.settings.clippy_openrouter = true;
-                t.settings.clippy_claude = false;
-                t.settings.clippy_or_model = i;
-                t.settings.save();
-                t.clippy_menu = false;
-                t.clippy_status = if openrouter::have_key() { format!("Using {} through OpenRouter.", openrouter::MODELS[i].1) } else { "OpenRouter needs a key: type /orkey followed by your key and press Enter (or set OPENROUTER_API_KEY).".into() };
-                cx.notify();
-            })));
+        let mut cloud = div().flex().flex_col().child(heading("Cloud providers (OpenAI-compatible; your messages go to the provider you pick, billed to your own key)"));
+        for (pi, p) in providers::PROVIDERS.iter().enumerate() {
+            let has = providers::have_key(pi);
+            cloud = cloud.child(div().px_3().pt_2().flex().items_center().gap_2().child(div().text_xs().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(th().text_hi)).child(p.name)).child(div().text_xs().text_color(rgb(if has { th().good } else { th().dim })).child(if has { "key set" } else { "no key" })));
+            for (mi, (_, name)) in p.models.iter().enumerate() {
+                let on = use_or && self.settings.clippy_provider == pi && self.settings.clippy_or_model == mi;
+                cloud = cloud.child(row(SharedString::from(format!("cm-cloud-{pi}-{mi}")), (*name).to_string(), String::new(), on).on_click(cx.listener(move |t, _, _, cx| {
+                    t.settings.clippy_openrouter = true;
+                    t.settings.clippy_claude = false;
+                    t.settings.clippy_provider = pi;
+                    t.settings.clippy_or_model = mi;
+                    t.settings.save();
+                    t.clippy_menu = false;
+                    let p = &providers::PROVIDERS[pi];
+                    t.clippy_status = if providers::have_key(pi) { format!("Using {} through {}.", p.models[mi].1, p.name) } else { format!("{} needs a key: type /aikey followed by your key and press Enter (or set {}).", p.name, p.env) };
+                    cx.notify();
+                })));
+            }
         }
-        orouter = orouter.child(div().px_3().pt_1().text_xs().text_color(rgb(if openrouter::have_key() { th().dim } else { th().warn })).child(if openrouter::have_key() { "OpenRouter key saved. Type /orforget to remove it.".to_string() } else { "No key yet. Type /orkey followed by your key (get one at openrouter.ai), or set OPENROUTER_API_KEY.".to_string() }));
-        div().flex().flex_col().gap_2().p_2().rounded_md().border_1().border_color(rgb(th().border)).bg(rgb(th().panel)).child(local).child(remote).child(orouter)
+        cloud = cloud.child(div().px_3().pt_1().text_xs().text_color(rgb(th().dim)).child("Pick a model above, then type /aikey followed by that provider's key (or set its environment variable). /aiforget removes the saved key."));
+        div().flex().flex_col().gap_2().p_2().rounded_md().border_1().border_color(rgb(th().border)).bg(rgb(th().panel)).child(local).child(remote).child(cloud)
     }
 
     fn download_clippy_model(&mut self, model: usize, cx: &mut Context<Self>) {
@@ -2822,8 +2833,10 @@ impl Toolkit {
         let installed = llm::installed();
         let selected = llm::selected();
         let model = if use_or {
-            let (_, name) = openrouter::MODELS[self.settings.clippy_or_model];
-            format!("{name} - OpenRouter{}", if openrouter::have_key() { "" } else { " (no key)" })
+            let prov = self.settings.clippy_provider.min(providers::PROVIDERS.len() - 1);
+            let p = &providers::PROVIDERS[prov];
+            let (_, name) = p.models[self.settings.clippy_or_model.min(p.models.len() - 1)];
+            format!("{name} - {}{}", p.name, if providers::have_key(prov) { "" } else { " (no key)" })
         } else if use_claude {
             let (_, name, _, _) = claude::MODELS[self.settings.clippy_claude_model];
             format!("Claude {name}, {} effort - Anthropic API{}", claude::EFFORTS[self.settings.clippy_effort], if !claude::credentials() { " (no key)" } else { "" })

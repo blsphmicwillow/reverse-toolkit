@@ -12,13 +12,14 @@ pub struct Settings {
     pub vlinux_limit_gb: u32, // disk budget for each Linux system
     pub clippy_claude_model: usize, // index into claude::MODELS
     pub clippy_effort: usize,       // index into claude::EFFORTS
-    pub clippy_openrouter: bool,    // Clippy answers through OpenRouter
-    pub clippy_or_model: usize,     // index into openrouter::MODELS
+    pub clippy_openrouter: bool,    // Clippy answers through a cloud provider (OpenAI-compatible)
+    pub clippy_provider: usize,     // index into providers::PROVIDERS
+    pub clippy_or_model: usize,     // index into that provider's models
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: crate::theme::DEFAULT_ID, accent: crate::theme::DEFAULT.accent, clippy_claude: false, clippy_sound: true, vlinux_limit_gb: 8, clippy_claude_model: 0, clippy_effort: 1, clippy_openrouter: false, clippy_or_model: 0 }
+        Settings { theme: crate::theme::DEFAULT_ID, accent: crate::theme::DEFAULT.accent, clippy_claude: false, clippy_sound: true, vlinux_limit_gb: 8, clippy_claude_model: 0, clippy_effort: 1, clippy_openrouter: false, clippy_provider: 0, clippy_or_model: 0 }
     }
 }
 
@@ -63,8 +64,11 @@ impl Settings {
         if let Some(b) = v.get("clippy_openrouter").and_then(|x| x.as_bool()) {
             s.clippy_openrouter = b;
         }
-        if let Some(i) = v.get("clippy_or_model").and_then(|x| x.as_u64()).filter(|i| (*i as usize) < crate::openrouter::MODELS.len()) {
-            s.clippy_or_model = i as usize;
+        if let Some(i) = v.get("clippy_provider").and_then(|x| x.as_u64()).filter(|i| (*i as usize) < crate::providers::PROVIDERS.len()) {
+            s.clippy_provider = i as usize;
+        }
+        if let Some(i) = v.get("clippy_or_model").and_then(|x| x.as_u64()) {
+            s.clippy_or_model = i as usize; // clamped against the chosen provider's model list at use
         }
         s
     }
@@ -75,7 +79,7 @@ impl Settings {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let v = serde_json::json!({ "theme": self.theme, "accent": self.accent, "clippy_claude": self.clippy_claude, "clippy_sound": self.clippy_sound, "vlinux_limit_gb": self.vlinux_limit_gb, "clippy_claude_model": self.clippy_claude_model, "clippy_effort": self.clippy_effort, "clippy_openrouter": self.clippy_openrouter, "clippy_or_model": self.clippy_or_model });
+        let v = serde_json::json!({ "theme": self.theme, "accent": self.accent, "clippy_claude": self.clippy_claude, "clippy_sound": self.clippy_sound, "vlinux_limit_gb": self.vlinux_limit_gb, "clippy_claude_model": self.clippy_claude_model, "clippy_effort": self.clippy_effort, "clippy_openrouter": self.clippy_openrouter, "clippy_provider": self.clippy_provider, "clippy_or_model": self.clippy_or_model });
         let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
     }
 }
