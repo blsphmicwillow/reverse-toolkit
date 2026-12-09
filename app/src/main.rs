@@ -8,6 +8,7 @@ mod carve;
 mod catalog;
 mod crack;
 mod crypto;
+mod jwt;
 mod demangle;
 mod detect;
 mod dex;
@@ -225,6 +226,7 @@ enum View {
     Fingerprint,
     Tls,
     Terminal,
+    Jwt,
     ThreatIntel,
     Coverage,
     Updates,
@@ -277,6 +279,8 @@ struct Toolkit {
     _ti_job: Option<Task<()>>,
     crypto_input: String,
     crypto_out: Option<Vec<String>>,
+    jwt_input: String,
+    jwt_out: Option<Vec<String>>,
     func_sel: usize,
     ex_input: String,
     pending: Option<Tab>, // engine tab to open after the file picker returns
@@ -417,6 +421,8 @@ impl Toolkit {
             _ti_job: None,
             crypto_input: String::new(),
             crypto_out: None,
+            jwt_input: String::new(),
+            jwt_out: None,
             func_sel: 0,
             ex_input: String::new(),
             pending: None,
@@ -588,6 +594,7 @@ impl Toolkit {
             View::Chef => Some(&mut self.chef_input),
             View::Crack => Some(&mut self.crack_input),
             View::Crypto => Some(&mut self.crypto_input),
+            View::Jwt => Some(&mut self.jwt_input),
             View::Exploit => Some(&mut self.ex_input),
             View::Recon => Some(&mut self.recon_input),
             View::PortScan => Some(&mut self.scan_input),
@@ -616,6 +623,8 @@ impl Toolkit {
             "backspace" => drop(buf.pop()),
             "enter" if matches!(self.view, View::Crack) => return self.start_crack(cx),
             "enter" if matches!(self.view, View::Crypto) => return self.solve_crypto(cx),
+            "enter" if matches!(self.view, View::Jwt) && ks.modifiers.shift => buf.push('\n'),
+            "enter" if matches!(self.view, View::Jwt) => return self.run_jwt(cx),
             "enter" if matches!(self.view, View::Clippy) && ks.modifiers.shift => buf.push('\n'),
             "enter" if matches!(self.view, View::Clippy) => return self.send_clippy(cx),
             "enter" if matches!(self.view, View::Recon) => return self.start_recon(cx),
@@ -625,7 +634,7 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Tls) => return self.start_tls(cx),
             "enter" if matches!(self.view, View::ThreatIntel) => return self.start_ti(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy | View::Jwt) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -667,6 +676,7 @@ impl Toolkit {
             ("Web content discovery", "nav-web"),
             ("Web fingerprint / WAF", "nav-fp"),
             ("TLS / certificate scan", "nav-tls"),
+            ("JWT inspector", "nav-jwt"),
             ("Threat intel (live)", "nav-ti"),
             ("Terminal (Arch / Kali)", "nav-term"),
             ("Clippy", "nav-clippy"),
@@ -685,6 +695,7 @@ impl Toolkit {
                 "nav-web" => this.go(View::WebDisco, cx),
                 "nav-fp" => this.go(View::Fingerprint, cx),
                 "nav-tls" => this.go(View::Tls, cx),
+                "nav-jwt" => this.go(View::Jwt, cx),
                 "nav-ti" => this.go(View::ThreatIntel, cx),
                 "nav-term" => {
                     this.term.open();
@@ -2739,6 +2750,41 @@ impl Toolkit {
             .into_any_element()
     }
 
+    fn run_jwt(&mut self, cx: &mut Context<Self>) {
+        let mut lines = self.jwt_input.lines();
+        let token = lines.next().unwrap_or("").to_string();
+        let secret = lines.next().unwrap_or("").to_string();
+        if token.trim().is_empty() {
+            self.jwt_out = Some(vec!["Paste a JWT on the first line (and an optional secret on the second), then Enter.".into()]);
+            return cx.notify();
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        self.jwt_out = Some(jwt::inspect(&token, &secret, now));
+        cx.notify();
+    }
+
+    fn render_jwt(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("jwt")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().flex_wrap().gap_2().child(self.back(cx)).child(button("run-jwt", "Inspect (Enter)").bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.run_jwt(cx)))))
+            .child(div().text_lg().child("JWT inspector (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child("Decode a JSON Web Token's header and payload, show its times as dates, and verify an HS256/384/512 signature. RS/ES/PS are decoded but not verified. Nothing leaves this machine."))
+            .child(heading("Token on line 1, optional secret on line 2 - type or Ctrl+V, Shift+Enter for a new line, Enter to inspect"))
+            .child(mono_block(self.jwt_input.split('\n').map(String::from).collect::<Vec<_>>()))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Example: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.<sig>"))
+            .when_some(self.jwt_out.clone(), |d, lines| {
+                let body = lines.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("jwt-clip", "JWT", body, cx))).child(mono_block(lines))
+            })
+            .into_any_element()
+    }
+
     fn render_crypto(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("crypto")
@@ -2980,6 +3026,7 @@ impl Render for Toolkit {
             View::Chef => self.render_chef(cx),
             View::Crack => self.render_crack(cx),
             View::Crypto => self.render_crypto(cx),
+            View::Jwt => self.render_jwt(cx),
             View::Exploit => self.render_exploit(cx),
             View::Recon => self.render_recon(cx),
             View::ThreatIntel => self.render_ti(cx),
