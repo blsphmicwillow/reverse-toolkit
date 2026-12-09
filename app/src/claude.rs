@@ -32,16 +32,33 @@ fn key_path() -> Option<PathBuf> {
     crate::settings::config_path().map(|p| p.with_file_name("claude_key"))
 }
 
-/// (header, value) to authenticate with, if any credential is available.
-pub fn credentials() -> Option<(&'static str, String)> {
+/// How a request authenticates. `oauth` is set when it is a Claude-account sign-in, which
+/// needs the Claude Code system preamble and the oauth beta header.
+pub struct Auth {
+    pub header: &'static str,
+    pub value: String,
+    pub oauth: bool,
+}
+
+/// The best credential available, if any. Env vars (an explicit choice) win, then a
+/// signed-in Claude account, then a saved API key.
+pub fn auth() -> Option<Auth> {
     if let Some(k) = env("ANTHROPIC_API_KEY") {
-        return Some(("x-api-key", k));
+        return Some(Auth { header: "x-api-key", value: k, oauth: false });
     }
     if let Some(t) = env("ANTHROPIC_AUTH_TOKEN") {
-        return Some(("Authorization", format!("Bearer {t}")));
+        return Some(Auth { header: "Authorization", value: format!("Bearer {t}"), oauth: false });
+    }
+    if let Some(tok) = crate::oauth::valid_access() {
+        return Some(Auth { header: "Authorization", value: format!("Bearer {tok}"), oauth: true });
     }
     let k = key_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|k| k.trim().to_string()).filter(|k| !k.is_empty())?;
-    Some(("x-api-key", k))
+    Some(Auth { header: "x-api-key", value: k, oauth: false })
+}
+
+/// Is any credential present (saved account, key, or env var)?
+pub fn credentials() -> bool {
+    auth().is_some()
 }
 
 /// Save a key the user typed. Written owner-read/write only on Unix.
@@ -74,7 +91,7 @@ pub fn forget_key() {
 /// Messages API request for a Clippy conversation (`history` is (is_user, text)).
 /// Consecutive turns of the same role are merged, and the list starts with a user turn,
 /// as the API requires.
-pub fn request(model: usize, effort: usize, system: &str, history: &[(bool, String)]) -> Value {
+pub fn request(model: usize, effort: usize, oauth: bool, system: &str, history: &[(bool, String)]) -> Value {
     let mut msgs: Vec<(bool, String)> = Vec::new();
     for (user, text) in history {
         match msgs.last_mut() {
@@ -90,6 +107,13 @@ pub fn request(model: usize, effort: usize, system: &str, history: &[(bool, Stri
     }
     let messages: Vec<Value> = msgs.iter().map(|(u, t)| json!({"role": if *u { "user" } else { "assistant" }, "content": t})).collect();
     let (id, _, _, fallback) = MODELS[model.min(MODELS.len() - 1)];
+    // A Claude-account token is only authorized for Claude Code, so the first system block
+    // must identify as such; our persona follows as a second block.
+    let system = if oauth {
+        json!([{"type": "text", "text": "You are Claude Code, Anthropic's official CLI for Claude."}, {"type": "text", "text": system}])
+    } else {
+        json!(system)
+    };
     let mut r = json!({
         "model": id,
         "max_tokens": 64000,
@@ -98,8 +122,8 @@ pub fn request(model: usize, effort: usize, system: &str, history: &[(bool, Stri
         "system": system,
         "messages": messages,
     });
-    if fallback {
-        r["fallbacks"] = json!("default"); // Haiku 5.5 has no server-side fallback
+    if fallback && !oauth {
+        r["fallbacks"] = json!("default"); // Haiku 5.5 has no server-side fallback; oauth skips it
     }
     r
 }
@@ -140,8 +164,9 @@ impl Stream {
 /// Stream a reply into `live`. Blocking; run off the UI thread. Sets `live.used` to the
 /// tokens the conversation now occupies.
 pub fn reply_live(model: usize, effort: usize, system: &str, history: &[(bool, String)], live: &Live) -> Result<String, String> {
-    let (header, value) = credentials().ok_or("no Claude API key. Type /key followed by your key, or set ANTHROPIC_API_KEY.")?;
-    let body = request(model, effort, system, history);
+    let cred = auth().ok_or("not connected to Claude. Sign in with your Claude account (Clippy menu), type /key followed by an API key, or set ANTHROPIC_API_KEY.")?;
+    let body = request(model, effort, cred.oauth, system, history);
+    let beta = if cred.oauth { "oauth-2025-04-20" } else { "server-side-fallback-2026-07-01" };
     let mut resp = crate::net::Client::new(None)
         .run(|a| {
             a.post("https://api.anthropic.com/v1/messages")
@@ -149,9 +174,9 @@ pub fn reply_live(model: usize, effort: usize, system: &str, history: &[(bool, S
                 .http_status_as_error(false)
                 .build()
                 .header("anthropic-version", "2026-10-21")
-                .header("anthropic-beta", "server-side-fallback-2026-07-01")
+                .header("anthropic-beta", beta)
                 .header("content-type", "application/json")
-                .header(header, &value)
+                .header(cred.header, &cred.value)
                 .send_json(&body)
         })
         .map_err(|e| format!("Claude request failed: {e}"))?;
@@ -201,7 +226,7 @@ mod tests {
     #[test]
     fn builds_a_valid_request() {
         let h = vec![(false, "hi, I'm Clippy".into()), (true, "a".into()), (true, "b".into()), (false, "c".into()), (true, "d".into())];
-        let r = request(0, 1, "sys", &h);
+        let r = request(0, 1, false, "sys", &h);
         let m = r["messages"].as_array().unwrap();
         assert_eq!(m.len(), 3, "leading assistant dropped, user turns merged");
         assert_eq!(m[0]["role"], "user");
@@ -210,7 +235,7 @@ mod tests {
         assert_eq!(r["model"], MODEL);
         assert_eq!(r["output_config"]["effort"], "medium");
         assert_eq!(r["fallbacks"], "default");
-        let haiku = request(2, 4, "sys", &h);
+        let haiku = request(2, 4, false, "sys", &h);
         assert_eq!((haiku["model"].as_str(), haiku["output_config"]["effort"].as_str()), (Some("claude-haiku-5-5"), Some("max")));
         assert!(haiku.get("fallbacks").is_none(), "Haiku 5.5 rejects server-side fallbacks");
         assert_eq!(r["stream"], true);

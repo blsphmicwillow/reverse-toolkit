@@ -215,3 +215,17 @@ what it is doing (loading, reading N tokens, writing) and a CPU meter. On Linux,
 sounds play through PipeWire natively (cpal's PipeWire host, ALSA when PipeWire is not
 running); the Linux build moved to Ubuntu 24.04 for libpipewire 0.3.53+.
 
+
+## New native tools and Claude account sign-in
+
+Three small pure-Rust tools in the Engines sidebar: a JWT inspector (decode header and
+payload, render time claims as dates, verify HS256/384/512), a hash identifier (name the
+likely algorithm from length, charset and prefix, flag what the built-in cracker handles),
+and a base converter (one integer as hex/dec/oct/bin, LE/BE bytes, ASCII, signed).
+
+Clippy can now sign in with a Claude account instead of pasting an API key. "Sign in with
+Claude account" opens Anthropic's own approval page in the browser (OAuth with PKCE, no
+client secret); the user pastes the code back with /login <code>, and the tokens are stored
+owner-only and refreshed automatically. Account tokens are sent as a bearer token with the
+oauth beta header and the Claude Code system preamble the account requires; an API key (/key
+or ANTHROPIC_API_KEY) still works and env vars take priority. Sign out with /logout.

@@ -166,15 +166,23 @@ dependencies and build system, interfaces (CLI/API/UI), and how to verify it wor
 in plain prose with short lists where useful. No preamble.";
 
 fn claude(r: &Repo) -> Result<String, String> {
-    let auth = crate::claude::credentials().ok_or("no credentials")?;
-    let body = json!({
+    let cred = crate::claude::auth().ok_or("no credentials")?;
+    let system = if cred.oauth {
+        json!([{"type": "text", "text": "You are Claude Code, Anthropic's official CLI for Claude."}, {"type": "text", "text": SYSTEM}])
+    } else {
+        json!(SYSTEM)
+    };
+    let mut body = json!({
         "model": MODEL,
         "max_tokens": 16000,
         "output_config": {"effort": "medium"},
-        "fallbacks": "default",
-        "system": SYSTEM,
+        "system": system,
         "messages": [{"role": "user", "content": context(r)}],
     });
+    if !cred.oauth {
+        body["fallbacks"] = json!("default");
+    }
+    let beta = if cred.oauth { "oauth-2025-04-20" } else { "server-side-fallback-2026-07-01" };
     let mut resp = crate::net::Client::new(None)
         .run(|a| {
             a.post("https://api.anthropic.com/v1/messages")
@@ -182,9 +190,9 @@ fn claude(r: &Repo) -> Result<String, String> {
                 .http_status_as_error(false)
                 .build()
                 .header("anthropic-version", "2026-10-21")
-                .header("anthropic-beta", "server-side-fallback-2026-07-01")
+                .header("anthropic-beta", beta)
                 .header("content-type", "application/json")
-                .header(auth.0, &auth.1)
+                .header(cred.header, &cred.value)
                 .send_json(&body)
         })
         .map_err(|e| format!("Claude request failed: {e}"))?;

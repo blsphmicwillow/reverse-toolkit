@@ -10,6 +10,7 @@ mod crack;
 mod crypto;
 mod hashid;
 mod numbase;
+mod oauth;
 mod jwt;
 mod demangle;
 mod detect;
@@ -301,6 +302,7 @@ struct Toolkit {
     clippy_engine: Option<Arc<llm::Engine>>,
     clippy_model: Option<String>, // explicit .gguf path, else the default download
     clippy_menu: bool,            // model picker open
+    oauth_pending: Option<oauth::Pending>, // between opening the browser and pasting the code
     clippy_cpu: Option<(sysinfo::System, f32)>, // CPU meter while the local model works
     clippy_status: String,
     clippy_busy: bool,
@@ -447,6 +449,7 @@ impl Toolkit {
             clippy_engine: None,
             clippy_model: None,
             clippy_menu: false,
+            oauth_pending: None,
             clippy_cpu: None,
             clippy_status: String::new(),
             clippy_busy: false,
@@ -2094,6 +2097,34 @@ impl Toolkit {
         }
         self.clippy_input.clear();
         // commands handled here: never sent to a model or saved in the history
+        if text == "/login" {
+            self.start_login(cx);
+            return;
+        }
+        if let Some(code) = text.strip_prefix("/login ") {
+            match self.oauth_pending.take() {
+                Some(p) => {
+                    self.clippy_status = match oauth::finish(code, &p) {
+                        Ok(()) => {
+                            self.settings.clippy_claude = true;
+                            self.settings.save();
+                            "Signed in with your Claude account. Clippy now answers through Claude.".into()
+                        }
+                        Err(e) => {
+                            self.oauth_pending = Some(p); // let them try the code again
+                            format!("Sign-in failed: {e}")
+                        }
+                    };
+                }
+                None => self.clippy_status = "Start with /login (or the Sign in button) first, then paste the code.".into(),
+            }
+            return cx.notify();
+        }
+        if text == "/logout" {
+            oauth::sign_out();
+            self.clippy_status = "Signed out of your Claude account on this device.".into();
+            return cx.notify();
+        }
         if let Some(key) = text.strip_prefix("/key ") {
             self.clippy_status = match claude::save_key(key) {
                 Ok(()) => {
@@ -2165,6 +2196,18 @@ impl Toolkit {
         self.run_clippy(prompt, cx);
     }
 
+    /// Begin the Claude-account sign-in: open the browser to Anthropic's approval page and
+    /// wait for the user to paste the code back with /login <code>.
+    fn start_login(&mut self, cx: &mut Context<Self>) {
+        let (url, pending) = oauth::begin();
+        oauth::open_browser(&url);
+        self.oauth_pending = Some(pending);
+        self.settings.clippy_claude = true;
+        self.settings.save();
+        self.clippy_status = "Approve access in your browser (on Anthropic's site), then copy the code it shows and type /login followed by it here. If the browser did not open, the Sign in button also copies the link.".into();
+        cx.notify();
+    }
+
     /// Shared send path: push a user turn, run the local model, append the reply.
     fn run_clippy(&mut self, text: String, cx: &mut Context<Self>) {
         if self.clippy_busy {
@@ -2173,7 +2216,7 @@ impl Toolkit {
         let use_claude = self.settings.clippy_claude;
         let (cmodel, ceffort) = (self.settings.clippy_claude_model, self.settings.clippy_effort);
         let engine = if use_claude {
-            if claude::credentials().is_none() {
+            if !claude::credentials() {
                 self.clippy_status = "No Claude API key. Type /key followed by your key and press Enter (or set ANTHROPIC_API_KEY), or switch to Local.".into();
                 if self.clippy_input.is_empty() {
                     self.clippy_input = text;
@@ -2372,15 +2415,15 @@ impl Toolkit {
             t.clippy_menu = false;
             t.pick_clippy_model(cx)
         })));
-        let key = claude::credentials().is_some();
-        let mut remote = div().flex().flex_col().child(heading("Claude (Anthropic API: messages and allowed context are sent to Anthropic, billed to your key)"));
+        let key = claude::credentials();
+        let mut remote = div().flex().flex_col().child(heading("Claude (messages and allowed context are sent to Anthropic, billed to your account or API key)"));
         for (i, (_, name, note, _)) in claude::MODELS.iter().enumerate() {
             remote = remote.child(row(SharedString::from(format!("cm-claude-{i}")), format!("Claude {name}"), note.to_string(), use_claude && self.settings.clippy_claude_model == i).on_click(cx.listener(move |t, _, _, cx| {
                 t.settings.clippy_claude = true;
                 t.settings.clippy_claude_model = i;
                 t.settings.save();
                 t.clippy_menu = false;
-                t.clippy_status = if claude::credentials().is_some() { format!("Using Claude {} through the Anthropic API.", claude::MODELS[i].1) } else { "Claude needs an API key: type /key followed by your key and press Enter (or set ANTHROPIC_API_KEY).".into() };
+                t.clippy_status = if claude::credentials() { format!("Using Claude {} through the Anthropic API.", claude::MODELS[i].1) } else { "Claude needs an API key: type /key followed by your key and press Enter (or set ANTHROPIC_API_KEY).".into() };
                 cx.notify();
             })));
         }
@@ -2393,24 +2436,34 @@ impl Toolkit {
                 cx.notify();
             })));
         }
-        remote = remote.child(effort).child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .pt_2()
-                .text_xs()
-                .text_color(rgb(if key { th().dim } else { th().warn }))
-                .child(if key { "API key: set." } else { "No API key: type /key followed by your key in the chat box (or set ANTHROPIC_API_KEY)." })
-                .when(key, |d| {
-                    d.child(button("cm-forget-key", "Forget saved key").text_xs().on_click(cx.listener(|t, _, _, cx| {
-                        claude::forget_key();
-                        t.clippy_status = "Saved Claude key deleted (environment variables, if set, still apply).".into();
-                        cx.notify();
-                    })))
-                }),
-        );
+        let account = oauth::signed_in();
+        let auth_row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .pt_2()
+            .text_xs()
+            .text_color(rgb(if key { th().dim } else { th().warn }))
+            .child(if account { "Signed in with your Claude account.".to_string() } else if key { "Using an API key.".to_string() } else { "Not connected. Sign in with your Claude account, or use an API key.".to_string() })
+            .child(if account {
+                button("cm-signout", "Sign out").text_xs().on_click(cx.listener(|t, _, _, cx| {
+                    oauth::sign_out();
+                    t.clippy_status = "Signed out of your Claude account on this device.".into();
+                    cx.notify();
+                }))
+            } else {
+                button("cm-signin", "Sign in with Claude account").text_xs().bg(rgb(th().good_bg)).on_click(cx.listener(|t, _, _, cx| t.start_login(cx)))
+            })
+            .when(key && !account, |d| {
+                d.child(button("cm-forget-key", "Forget saved key").text_xs().on_click(cx.listener(|t, _, _, cx| {
+                    claude::forget_key();
+                    t.clippy_status = "Saved Claude key deleted (environment variables, if set, still apply).".into();
+                    cx.notify();
+                })))
+            });
+        remote = remote.child(effort).child(auth_row).child(div().px_3().text_xs().text_color(rgb(th().dim)).child("Sign-in opens Anthropic's own page; paste the code back with /login <code>. Or type /key <api key>."));
         div().flex().flex_col().gap_2().p_2().rounded_md().border_1().border_color(rgb(th().border)).bg(rgb(th().panel)).child(local).child(remote)
     }
 
@@ -2577,7 +2630,7 @@ impl Toolkit {
         let selected = llm::selected();
         let model = if use_claude {
             let (_, name, _, _) = claude::MODELS[self.settings.clippy_claude_model];
-            format!("Claude {name}, {} effort - Anthropic API{}", claude::EFFORTS[self.settings.clippy_effort], if claude::credentials().is_none() { " (no key)" } else { "" })
+            format!("Claude {name}, {} effort - Anthropic API{}", claude::EFFORTS[self.settings.clippy_effort], if !claude::credentials() { " (no key)" } else { "" })
         } else {
             let name = match self.clippy_model.as_deref() {
                 Some(p) => std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -2639,7 +2692,7 @@ impl Toolkit {
             }));
         })));
         let input_view = if self.clippy_input.is_empty() {
-            div().text_sm().text_color(rgb(th().dim)).child("| Ask Clippy anything...  (/key <api key> to connect Claude)")
+            div().text_sm().text_color(rgb(th().dim)).child("| Ask Clippy anything...  (Sign in with Claude, or /key <api key>)")
         } else if self.clippy_input.starts_with("/key ") {
             div().text_sm().text_color(rgb(th().text_hi)).child(format!("/key {}|", "*".repeat(self.clippy_input.len().saturating_sub(5).min(40))))
         } else {
