@@ -10,6 +10,7 @@ mod crack;
 mod crypto;
 mod hashid;
 mod checksum;
+mod cidr;
 mod numbase;
 mod pem;
 mod uuid;
@@ -238,6 +239,7 @@ enum View {
     Checksum,
     Uuid,
     Pem,
+    Cidr,
     ThreatIntel,
     Coverage,
     Updates,
@@ -302,6 +304,8 @@ struct Toolkit {
     uuid_out: Option<Vec<String>>,
     pem_input: String,
     pem_out: Option<Vec<String>>,
+    cidr_input: String,
+    cidr_out: Option<Vec<String>>,
     func_sel: usize,
     ex_input: String,
     pending: Option<Tab>, // engine tab to open after the file picker returns
@@ -455,6 +459,8 @@ impl Toolkit {
             uuid_out: None,
             pem_input: String::new(),
             pem_out: None,
+            cidr_input: String::new(),
+            cidr_out: None,
             func_sel: 0,
             ex_input: String::new(),
             pending: None,
@@ -633,6 +639,7 @@ impl Toolkit {
             View::Checksum => Some(&mut self.checksum_input),
             View::Uuid => Some(&mut self.uuid_input),
             View::Pem => Some(&mut self.pem_input),
+            View::Cidr => Some(&mut self.cidr_input),
             View::Exploit => Some(&mut self.ex_input),
             View::Recon => Some(&mut self.recon_input),
             View::PortScan => Some(&mut self.scan_input),
@@ -669,6 +676,7 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Uuid) => return self.run_uuid(cx),
             "enter" if matches!(self.view, View::Pem) && ks.modifiers.shift => buf.push('\n'),
             "enter" if matches!(self.view, View::Pem) => return self.run_pem(cx),
+            "enter" if matches!(self.view, View::Cidr) => return self.run_cidr(cx),
             "enter" if matches!(self.view, View::Clippy) && ks.modifiers.shift => buf.push('\n'),
             "enter" if matches!(self.view, View::Clippy) => return self.send_clippy(cx),
             "enter" if matches!(self.view, View::Recon) => return self.start_recon(cx),
@@ -678,7 +686,7 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Tls) => return self.start_tls(cx),
             "enter" if matches!(self.view, View::ThreatIntel) => return self.start_ti(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -726,6 +734,7 @@ impl Toolkit {
             ("Checksums (CRC/Adler/FNV)", "nav-checksum"),
             ("UUID / ULID decoder", "nav-uuid"),
             ("Certificate decoder (PEM)", "nav-pem"),
+            ("CIDR / IP calculator", "nav-cidr"),
             ("Threat intel (live)", "nav-ti"),
             ("Terminal (Arch / Kali)", "nav-term"),
             ("Clippy", "nav-clippy"),
@@ -750,6 +759,7 @@ impl Toolkit {
                 "nav-checksum" => this.go(View::Checksum, cx),
                 "nav-uuid" => this.go(View::Uuid, cx),
                 "nav-pem" => this.go(View::Pem, cx),
+                "nav-cidr" => this.go(View::Cidr, cx),
                 "nav-ti" => this.go(View::ThreatIntel, cx),
                 "nav-term" => {
                     this.term.open();
@@ -2897,6 +2907,32 @@ impl Toolkit {
         cx.notify();
     }
 
+    fn run_cidr(&mut self, cx: &mut Context<Self>) {
+        self.cidr_out = Some(cidr::calc(&self.cidr_input));
+        cx.notify();
+    }
+
+    fn render_cidr(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("cidr")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().flex_wrap().gap_2().child(self.back(cx)).child(button("run-cidr", "Calculate (Enter)").bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.run_cidr(cx)))))
+            .child(div().text_lg().child("CIDR / IP calculator (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child("Network, broadcast, netmask, wildcard, host range and count, and the address type, from an IPv4 CIDR."))
+            .child(heading("Type a CIDR - e.g. 192.168.1.130/26 - then Enter"))
+            .child(mono_block(vec![format!("{}|", self.cidr_input)]))
+            .when_some(self.cidr_out.clone(), |d, lines| {
+                let body = lines.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("cidr-clip", "CIDR", body, cx))).child(mono_block(lines))
+            })
+            .into_any_element()
+    }
+
     fn render_pem(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("pem")
@@ -3274,6 +3310,7 @@ impl Render for Toolkit {
             View::Checksum => self.render_checksum(cx),
             View::Uuid => self.render_uuid(cx),
             View::Pem => self.render_pem(cx),
+            View::Cidr => self.render_cidr(cx),
             View::Exploit => self.render_exploit(cx),
             View::Recon => self.render_recon(cx),
             View::ThreatIntel => self.render_ti(cx),
