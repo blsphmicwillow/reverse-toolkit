@@ -20,6 +20,7 @@ pub enum Engine {
     Crack,
     Crypto,
     Exploit,
+    Recon,
 }
 
 impl Engine {
@@ -42,6 +43,7 @@ impl Engine {
             Engine::Crack => "Crack hash",
             Engine::Crypto => "RSA crypto attacks",
             Engine::Exploit => "Exploit kit",
+            Engine::Recon => "Recon (live DNS/HTTP)",
         }
     }
 }
@@ -89,7 +91,7 @@ pub fn engine_for(cat: &str, name: &str) -> Option<Engine> {
             "Pentest frameworks" => Exploit,
             "Malware analysis" => Detect,
             "Network analysis" => Packets,
-            "OSINT and recon" => Indicators,
+            "OSINT and recon" => Recon,
             "Forensics and IR" => Indicators,
             "Crypto and passwords" => Crack,
             "Hardware, firmware, IoT" => Carve,
@@ -180,6 +182,7 @@ mod tests {
             Engine::Crack,
             Engine::Crypto,
             Engine::Exploit,
+            Engine::Recon,
         ] {
             assert!(all.iter().any(|t| t.engine == Some(e)), "no catalog row maps to {}", e.label());
         }

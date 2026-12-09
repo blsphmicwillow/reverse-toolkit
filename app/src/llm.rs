@@ -181,4 +181,19 @@ mod tests {
         let e = resolve(Some("/nonexistent/model.gguf")).unwrap_err();
         assert!(e.contains("No model file"));
     }
+
+    // End-to-end: downloads the built-in model (~0.8 GB) and runs real inference.
+    // Ignored by default (network + large download + CPU); run with
+    // `cargo test -p reverse-toolkit llm::tests::generates -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn generates_a_reply() {
+        let paths = download_default().expect("download");
+        let engine = Engine::load(&paths).expect("load");
+        let reply = engine
+            .reply(&[(true, "In one sentence, what is an ELF header?".into())])
+            .expect("reply");
+        println!("CLIPPY: {reply}");
+        assert!(!reply.is_empty());
+    }
 }

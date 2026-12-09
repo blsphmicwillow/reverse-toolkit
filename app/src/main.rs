@@ -14,7 +14,9 @@ mod emu;
 mod exploit;
 mod functions;
 mod ioc;
+mod clippy;
 mod llm;
+mod recon;
 mod office;
 mod pcap;
 mod reverse;
@@ -58,7 +60,7 @@ fn tab_for(engine: Engine) -> Option<Tab> {
         Engine::Indicators => Tab::Indicators,
         Engine::Packets => Tab::Packets,
         Engine::Archive => Tab::Archive,
-        Engine::Chef | Engine::Crack | Engine::Crypto | Engine::Exploit => return None,
+        Engine::Chef | Engine::Crack | Engine::Crypto | Engine::Exploit | Engine::Recon => return None,
     })
 }
 
@@ -169,6 +171,7 @@ enum View {
     Crack,
     Crypto,
     Exploit,
+    Recon,
     Coverage,
     Updates,
     Settings,
@@ -188,6 +191,10 @@ struct Toolkit {
     crack_input: String,
     crack_algo: crack::Algo,
     crack_out: Option<String>,
+    recon_input: String,
+    recon_out: Option<Vec<String>>,
+    recon_busy: bool,
+    _recon_job: Option<Task<()>>,
     crypto_input: String,
     crypto_out: Option<Vec<String>>,
     func_sel: usize,
@@ -203,6 +210,8 @@ struct Toolkit {
     clippy_model: Option<String>, // explicit .gguf path, else the default download
     clippy_status: String,
     clippy_busy: bool,
+    clippy_idle: Option<Arc<Image>>,  // real Clippy sprite, looping; None -> drawn fallback
+    clippy_think: Option<Arc<Image>>, // shown while a reply is generating
     _job: Option<Task<()>>,
     _upd_job: Option<Task<()>>,
     _clippy_job: Option<Task<()>>,
@@ -277,6 +286,10 @@ impl Toolkit {
             crack_input: String::new(),
             crack_algo: crack::Algo::Md5,
             crack_out: None,
+            recon_input: String::new(),
+            recon_out: None,
+            recon_busy: false,
+            _recon_job: None,
             crypto_input: String::new(),
             crypto_out: None,
             func_sel: 0,
@@ -287,11 +300,13 @@ impl Toolkit {
             settings: Settings::load(),
             logo: Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../assets/kultura.png").to_vec())),
             clippy_input: String::new(),
-            clippy_log: Vec::new(),
+            clippy_log: clippy::load_history(),
             clippy_engine: None,
             clippy_model: None,
             clippy_status: String::new(),
             clippy_busy: false,
+            clippy_idle: clippy::animation("Idle1_1"),
+            clippy_think: clippy::animation("Thinking"),
             _job: None,
             _upd_job: None,
             _clippy_job: None,
@@ -357,6 +372,29 @@ impl Toolkit {
         }));
     }
 
+    fn start_recon(&mut self, cx: &mut Context<Self>) {
+        if self.recon_busy {
+            return;
+        }
+        let target = self.recon_input.trim().to_string();
+        if target.is_empty() {
+            self.recon_out = Some(vec!["Enter a domain or IP first.".into()]);
+            return cx.notify();
+        }
+        self.recon_busy = true;
+        self.recon_out = Some(vec![format!("Looking up {target} over the network...")]);
+        cx.notify();
+        self._recon_job = Some(cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { recon::lookup(&target) }).await;
+            this.update(cx, |this, cx| {
+                this.recon_busy = false;
+                this.recon_out = Some(res.lines);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn start_crack(&mut self, cx: &mut Context<Self>) {
         let target = self.crack_input.trim().to_string();
         if target.is_empty() {
@@ -388,6 +426,7 @@ impl Toolkit {
             View::Crack => Some(&mut self.crack_input),
             View::Crypto => Some(&mut self.crypto_input),
             View::Exploit => Some(&mut self.ex_input),
+            View::Recon => Some(&mut self.recon_input),
             View::Clippy => Some(&mut self.clippy_input),
             _ => None,
         };
@@ -410,8 +449,9 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Crack) => return self.start_crack(cx),
             "enter" if matches!(self.view, View::Crypto) => return self.solve_crypto(cx),
             "enter" if matches!(self.view, View::Clippy) => return self.send_clippy(cx),
+            "enter" if matches!(self.view, View::Recon) => return self.start_recon(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Coverage | View::Clippy) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::Coverage | View::Clippy) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -439,6 +479,7 @@ impl Toolkit {
             ("Crack hash", "nav-crack"),
             ("RSA crypto", "nav-crypto"),
             ("Exploit kit", "nav-exploit"),
+            ("Recon (live)", "nav-recon"),
             ("Clippy (AI)", "nav-clippy"),
             ("Engine coverage", "nav-cov"),
             ("Check updates", "nav-upd"),
@@ -450,6 +491,7 @@ impl Toolkit {
                 "nav-crack" => this.go(View::Crack, cx),
                 "nav-crypto" => this.go(View::Crypto, cx),
                 "nav-exploit" => this.go(View::Exploit, cx),
+                "nav-recon" => this.go(View::Recon, cx),
                 "nav-clippy" => this.go(View::Clippy, cx),
                 "nav-cov" => this.go(View::Coverage, cx),
                 "nav-upd" => this.check_updates(true, cx),
@@ -528,6 +570,7 @@ impl Toolkit {
                             Some(Engine::Crack) => this.go(View::Crack, cx),
                             Some(Engine::Crypto) => this.go(View::Crypto, cx),
                             Some(Engine::Exploit) => this.go(View::Exploit, cx),
+                            Some(Engine::Recon) => this.go(View::Recon, cx),
                                                             Some(e) => match tab_for(e) {
                                 Some(tab) if this.file.is_some() => this.analyze_file(tab, cx),
                                 Some(tab) => {
@@ -1039,6 +1082,26 @@ impl Toolkit {
             .into_any_element()
     }
 
+    fn render_recon(&self, cx: &mut Context<Self>) -> AnyElement {
+        let run_label = if self.recon_busy { "Looking up..." } else { "Look up (Enter)" };
+        div()
+            .id("recon")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().child(self.back(cx)).child(button("run-recon", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_recon(cx)))))
+            .child(div().text_lg().child("Live recon (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child("Real network lookups for the OSINT/recon tools: DNS-over-HTTPS (A/AAAA/MX/NS/TXT or reverse PTR) via Cloudflare, plus an HTTP(S) banner probe. No API key."))
+            .child(heading("Domain or IP - type or Ctrl+V, then Enter"))
+            .child(mono_block(vec![format!("{}|", self.recon_input)]))
+            .when_some(self.recon_out.clone(), |d, o| d.child(heading("Result")).child(mono_block(o)))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Queries leave this machine: the target you enter is sent to Cloudflare DNS and contacted directly. Authorized targets only."))
+            .into_any_element()
+    }
+
     fn check_updates(&mut self, open: bool, cx: &mut Context<Self>) {
         self.upd_msg = None;
         self.updates = None;
@@ -1314,6 +1377,7 @@ impl Toolkit {
             }
         };
         self.clippy_log.push((true, text));
+        clippy::save_history(&self.clippy_log);
         self.clippy_input.clear();
         self.clippy_busy = true;
         self.clippy_status = "Clippy is thinking (running locally)...".into();
@@ -1326,6 +1390,7 @@ impl Toolkit {
                 match res {
                     Ok(reply) => {
                         this.clippy_log.push((false, reply));
+                        clippy::save_history(&this.clippy_log);
                         this.clippy_status.clear();
                     }
                     Err(e) => this.clippy_status = format!("Clippy failed: {e}"),
@@ -1334,6 +1399,15 @@ impl Toolkit {
             })
             .ok();
         }));
+    }
+
+    /// Erase the conversation from memory and from disk.
+    fn forget_clippy(&mut self, cx: &mut Context<Self>) {
+        self.clippy_log.clear();
+        self.clippy_input.clear();
+        clippy::forget_history();
+        self.clippy_status = "Conversation erased from this device.".into();
+        cx.notify();
     }
 
     fn download_clippy_model(&mut self, cx: &mut Context<Self>) {
@@ -1401,48 +1475,71 @@ impl Toolkit {
                     .child(div().text_sm().text_color(rgb(th().text)).child(text.clone())),
             );
         }
+        let mascot = match if self.clippy_busy { &self.clippy_think } else { &self.clippy_idle } {
+            Some(sprite) => img(sprite.clone()).w(px(96.)).h(px(72.)).into_any_element(),
+            None => clippy_mascot(self.clippy_busy).into_any_element(),
+        };
         div()
-            .id("clippy")
             .flex_1()
-            .overflow_y_scroll()
-            .p_4()
             .flex()
             .flex_col()
-            .gap_3()
             .child(
+                // Header
                 div()
+                    .flex_none()
+                    .px_4()
+                    .pt_4()
+                    .pb_2()
                     .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(clippy_mascot(self.clippy_busy))
+                    .flex_col()
+                    .child(div().text_lg().text_color(rgb(th().text_hi)).child("Clippy - native assistant"))
+                    .child(div().text_sm().text_color(rgb(th().muted)).child("On-device LLM (candle, pure Rust). No cloud, no API; nothing leaves your machine. History is saved on this device only.")),
+            )
+            .child(
+                // Conversation (scrolls)
+                div().id("clippy").flex_1().overflow_y_scroll().px_4().pb_2().child(convo),
+            )
+            .when(!self.clippy_status.is_empty(), |d| {
+                d.child(div().flex_none().px_4().pb_1().text_sm().text_color(rgb(th().warn)).child(self.clippy_status.clone()))
+            })
+            .child(
+                // Clippy sits on top of the chat bar
+                div()
+                    .flex_none()
+                    .px_4()
+                    .pb_4()
+                    .flex()
+                    .flex_col()
+                    .child(div().pl_3().child(mascot))
                     .child(
+                        // The chat bar: input + Send
                         div()
                             .flex()
-                            .flex_col()
-                            .child(div().text_lg().text_color(rgb(th().text_hi)).child("Clippy - native assistant"))
-                            .child(div().text_sm().text_color(rgb(th().muted)).child("On-device LLM (candle, pure Rust). No cloud, no API; nothing leaves your machine.")),
-                    ),
+                            .items_center()
+                            .gap_2()
+                            .p_2()
+                            .rounded_lg()
+                            .bg(rgb(th().panel))
+                            .border_1()
+                            .border_color(rgb(th().accent))
+                            .child(div().flex_1().font_family(MONO).text_sm().text_color(rgb(th().text)).child(format!("{}|", self.clippy_input)))
+                            .child(button("clippy-send", "Send").bg(rgb(th().good_bg)).on_click(cx.listener(|t, _, _, cx| t.send_clippy(cx)))),
+                    )
+                    .child(
+                        // Secondary actions
+                        div()
+                            .pt_2()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(button("clippy-dl", "Download model (~0.8 GB)").on_click(cx.listener(|t, _, _, cx| t.download_clippy_model(cx))))
+                            .child(button("clippy-pick", "Load .gguf...").on_click(cx.listener(|t, _, _, cx| t.pick_clippy_model(cx))))
+                            .when(!self.clippy_log.is_empty(), |d| {
+                                d.child(button("clippy-forget", "Forget conversation").on_click(cx.listener(|t, _, _, cx| t.forget_clippy(cx))))
+                            }),
+                    )
+                    .child(div().pt_1().text_xs().text_color(rgb(th().dim)).child("Type or Ctrl+V, then Enter. Ported from felixrieseberg/clippy; the model runs locally.")),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(button("clippy-send", "Send (Enter)").bg(rgb(th().good_bg)).on_click(cx.listener(|t, _, _, cx| t.send_clippy(cx))))
-                    .child(button("clippy-dl", "Download model (~0.8 GB)").on_click(cx.listener(|t, _, _, cx| t.download_clippy_model(cx))))
-                    .child(button("clippy-pick", "Load .gguf...").on_click(cx.listener(|t, _, _, cx| t.pick_clippy_model(cx))))
-                    .when(!self.clippy_log.is_empty(), |d| {
-                        d.child(button("clippy-clear", "Clear chat").on_click(cx.listener(|t, _, _, cx| {
-                            t.clippy_log.clear();
-                            cx.notify();
-                        })))
-                    }),
-            )
-            .when(!self.clippy_status.is_empty(), |d| d.child(div().text_sm().text_color(rgb(th().warn)).child(self.clippy_status.clone())))
-            .child(convo)
-            .child(heading("Message - type or Ctrl+V, then Enter"))
-            .child(mono_block(vec![format!("{}|", self.clippy_input)]))
-            .child(div().pt_2().text_xs().text_color(rgb(th().dim)).child("Ported in spirit from felixrieseberg/clippy. The model runs locally; the first reply loads the weights and may take a few seconds."))
             .into_any_element()
     }
 
@@ -1645,6 +1742,7 @@ impl Render for Toolkit {
             View::Crack => self.render_crack(cx),
             View::Crypto => self.render_crypto(cx),
             View::Exploit => self.render_exploit(cx),
+            View::Recon => self.render_recon(cx),
             View::Coverage => self.render_coverage(cx),
             View::Updates => self.render_updates(cx),
             View::Settings => self.render_settings(cx),

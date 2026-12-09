@@ -4970,6 +4970,7 @@ dependencies = [
  "goblin",
  "gpui",
  "iced-x86",
+ "image",
  "md-5",
  "md4",
  "serde_json",

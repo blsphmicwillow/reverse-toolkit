@@ -1,0 +1,95 @@
+# Tool audit - mismatches and completeness
+
+Every catalog row (148 tools, 15 categories) maps to one native engine. The engines
+are real and run offline, with the exception of GitReverse (GitHub API), the update
+check, the Clippy model download, and - new this pass - live Recon. This file goes
+category by category: what the engine actually does, where it does NOT match the named
+tool, and what is not yet complete.
+
+Status legend: FULL = faithful native coverage; PARTIAL = covers the core but not the
+tool's full scope; PROXY = a reasonable native stand-in, not the same capability.
+
+## 1. Reverse engineering -> Functions / Decompile / Disassembly / Overview / Emulate
+- Function discovery, multi-arch disassembly (iced-x86), call graph, symbol demangling
+  (Itanium C++ / Rust), micro-emulator, hex/overview. **FULL** for static triage.
+- Mismatch: "Decompiler (pseudo-C)" is a heuristic pseudo-C, not a true decompiler like
+  Ghidra or RetDec. **PARTIAL** - fine for reading small functions, not whole-program C.
+- Binary Ninja API and GDA keep their caveat (proprietary; cannot be ported natively).
+
+## 2. Pentest frameworks -> Exploit
+- Exploit-dev primitives: cyclic pattern + find, bad-char table, NOP sled, p32/p64,
+  shellcode snippets, C export. **PROXY** for PwnTools/PEDA/GEF/pwndbg helpers.
+- Mismatch: Metasploit is a framework with a live module/exploit DB and sessions; none
+  of that is present. Mapped here only for the exploit-building overlap. **PROXY**.
+
+## 3. Malware analysis -> Detect
+- Packer/compiler/capability detection, YARA scanning, IOC + ATT&CK extraction,
+  checksec. **FULL** for offline sample triage.
+
+## 4. Network analysis -> Packets
+- Offline pcap/pcapng parsing (link type, per-packet decode). **PARTIAL**.
+- Mismatch: Wireshark/tcpdump also do LIVE capture; this engine parses a saved capture
+  file only. Live capture needs raw sockets / elevated privileges - not implemented.
+
+## 5. OSINT and recon -> Recon (live)   [COMPLETED THIS PASS]
+- NEW engine `recon.rs`: real network lookups - DNS-over-HTTPS (A/AAAA/MX/NS/TXT, or
+  reverse PTR) via Cloudflare 1.1.1.1, plus an HTTP(S) banner probe. Keyless, target is
+  user-entered. Covers the DNS/host/subdomain work of theHarvester, Amass, Subfinder,
+  Recon-ng. **FULL** for DNS + banner recon.
+- Still PROXY for username-search tools (Sherlock, Maigret) and for anything needing a
+  paid API (Shodan/Censys) - those require per-site keys and are out of scope here.
+
+## 6. Forensics and IR -> Indicators
+- Offline IOC/indicator extraction from a file. **PARTIAL** for the triage portion of
+  Volatility/Autopsy-class tools; no memory-image or disk-image forensics.
+
+## 7. Crypto and passwords -> Crack / Crypto
+- Hash cracker (dictionary + short incremental brute, md4/md5/sha1/sha2), RSA attacks
+  (trial, Fermat, Wiener) up to ~2^126. **PARTIAL / PROXY**.
+- Mismatch: Hashcat/John are GPU-scale with hundreds of modes; this is a small CPU
+  cracker for CTF/teaching (documented shortcut). SageMath is general CAS - not ported.
+
+## 8. Hardware, firmware, IoT -> Carve
+- Signature carving + entropy map (Binwalk-style) and a UEFI firmware scanner. **FULL**
+  for extraction/triage; firmware emulation (FirmAE/Firmadyne) is not present. **PARTIAL**.
+
+## 9. Mobile -> Archive
+- APK/ZIP, DEX class parsing, OLE/Office triage. **PARTIAL**.
+- Mismatch: JADX produces full Java source; this lists DEX classes/strings, not a Java
+  decompile. MobSF's dynamic analysis is not present.
+
+## 10. Fuzzing and vuln research -> Exploit
+- **PROXY / GAP**: fuzzers (AFL++, LibAFL, Honggfuzz, Syzkaller) do coverage-guided
+  input generation against a target harness. The app has no fuzzing loop; these rows map
+  to the exploit-dev primitives only. This is the weakest match in the catalog.
+
+## 11. Blue team and threat intel -> Indicators
+- Offline indicator extraction. **PARTIAL**.
+- Mismatch: MISP/OpenCTI pull LIVE threat-intel feeds; Wazuh/Osquery/Falco are host
+  agents. None fetch feeds or run as agents. Candidate for a future networked feature
+  (a feed fetch, like Recon added for OSINT).
+
+## 12. Cloud and containers -> Secrets
+- File-based secret scanning (Gitleaks-style). **PARTIAL**.
+- Mismatch: Prowler/ScoutSuite/Kubescape audit a LIVE cloud account or cluster through
+  its API; this scans files/IaC for secrets only. No cloud API posture checks.
+
+## 13-15. Practice environments / Tool collections / Research orgs
+- Plain links, no engine. **Correct by design** - these are references, not tools.
+
+## Networking status (the "make the app access the network" ask)
+Already networked: GitReverse (GitHub API), update check, Clippy model download, and
+**Recon (new)**. The remaining network-shaped gaps, in priority order, are:
+1. Threat-intel feed fetch (MISP/OTX-style) for category 11.
+2. Live cloud posture checks for category 12 (needs user cloud credentials - sensitive).
+3. Live packet capture for category 4 (needs elevated privileges).
+Items 2 and 3 carry credential/privilege requirements, so they are deliberately not
+auto-enabled. Item 1 is the natural next keyless networked engine.
+
+## Bottom line
+The offline analysis engines (categories 1,3,8 and the file-parsing parts of 9) are
+faithful. The honest PROXY/GAP rows are: true decompilation (1), Metasploit framework
+(2), live capture (4), GPU cracking (7), full Java decompile (9), real fuzzing (10),
+live threat-intel (11), and live cloud posture (12). "Fully complete" for all 148
+third-party tools is not achievable natively - each proxy row above would be its own
+sizeable engine. This pass closed the OSINT/recon gap with real network lookups.

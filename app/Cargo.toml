@@ -16,6 +16,8 @@ sha1 = "0.10"
 md-5 = "0.10"
 md4 = "0.10"
 flate2 = "1"
+# Slice Clippy's sprite sheet and encode animations as GIFs (same image crate gpui uses).
+image = { version = "0.25", default-features = false, features = ["gif", "png"] }
 # Native, on-device LLM (Clippy assistant). Pure-Rust inference, no cloud API.
 candle-core = "0.9"
 candle-transformers = "0.9"
