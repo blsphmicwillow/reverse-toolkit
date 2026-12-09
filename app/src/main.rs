@@ -87,6 +87,34 @@ struct Bundle {
     archive: Option<Result<archive::Archive, String>>, // Some only when the file is a zip/apk
 }
 
+/// A compact, Clippy-ready summary of a file analysis: the fields most useful for
+/// explaining, decoding, or translating what a binary is doing.
+fn analysis_summary(b: &Bundle) -> String {
+    let r = &b.report;
+    let name = r.path.rsplit(['/', '\\']).next().unwrap_or("file");
+    let mut s = format!(
+        "File: {name}\nFormat: {}  Arch: {}  Size: {} bytes  Entropy: {:.2}/8\n",
+        r.format,
+        if r.arch.is_empty() { "-" } else { &r.arch },
+        r.size,
+        r.entropy
+    );
+    if !r.notes.is_empty() {
+        s.push_str(&format!("Notes: {}\n", r.notes.join("; ")));
+    }
+    if !r.imports.is_empty() {
+        s.push_str(&format!("Imports: {}\n", r.imports.iter().take(40).map(|x| pretty_sym(x)).collect::<Vec<_>>().join(", ")));
+    }
+    if !r.strings.is_empty() {
+        s.push_str("Strings (sample):\n");
+        for st in r.strings.iter().take(60) {
+            s.push_str(st);
+            s.push('\n');
+        }
+    }
+    s
+}
+
 fn va_to_off(sections: &[analyze::Section], va: u64) -> Option<u64> {
     sections.iter().find(|s| s.size > 0 && va >= s.vaddr && va < s.vaddr + s.size).map(|s| va - s.vaddr + s.offset)
 }
@@ -505,6 +533,15 @@ impl Toolkit {
         button("back", "<- Back (Esc)").on_click(cx.listener(|this, _, _, cx| this.go(View::Catalog, cx)))
     }
 
+    /// A "Send to Clippy" button that pipes `body` into the local assistant for
+    /// analysis / decoding / translation. Used on every result.
+    fn clippy_btn(&self, id: impl Into<SharedString>, title: &str, body: String, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let title = title.to_string();
+        button(id, "Send to Clippy")
+            .bg(rgb(th().nav))
+            .on_click(cx.listener(move |this, _, _, cx| this.clippy_analyze(title.clone(), body.clone(), cx)))
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut side = div().id("sidebar-content").flex_1().min_h(px(0.)).overflow_y_scroll().p_2().gap_1().flex().flex_col();
         side = side.child(heading("ENGINES").pt_1());
@@ -721,7 +758,12 @@ impl Toolkit {
             Tab::Packets => self.tab_packets(b),
             Tab::Archive => self.tab_archive(b),
         };
-        pane.child(top).child(div().text_lg().child(b.report.path.rsplit(['/', '\\']).next().unwrap_or("file").to_string())).child(tabs).child(body).into_any_element()
+        let name = b.report.path.rsplit(['/', '\\']).next().unwrap_or("file").to_string();
+        pane.child(top)
+            .child(div().flex().gap_2().items_center().child(div().text_lg().child(name.clone())).child(self.clippy_btn("an-clip", &name, analysis_summary(b), cx)))
+            .child(tabs)
+            .child(body)
+            .into_any_element()
     }
 
     fn tab_overview(&self, b: &Bundle) -> AnyElement {
@@ -1115,7 +1157,7 @@ impl Toolkit {
                 d.child(div().text_xs().text_color(rgb(th().accent)).child(if ids.is_empty() { "hash type: unrecognised".to_string() } else { format!("looks like: {}", ids.join(", ")) }))
             })
             .child(heading(format!("Wordlist: {wordlist}")))
-            .when_some(self.crack_out.clone(), |d, o| d.child(heading("Result")).child(mono_block(vec![o])))
+            .when_some(self.crack_out.clone(), |d, o| d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("crack-clip", "Hash crack", o.clone(), cx))).child(mono_block(vec![o])))
             .child(div().text_xs().text_color(rgb(th().dim)).child("Dictionary first, then incremental brute (a-z0-9, <=4 chars). For authorized testing only."))
             .into_any_element()
     }
@@ -1135,7 +1177,10 @@ impl Toolkit {
             .child(div().text_sm().text_color(rgb(th().muted)).child("Real network lookups for the OSINT/recon tools: DNS-over-HTTPS (A/AAAA/MX/NS/TXT or reverse PTR) via Cloudflare, plus an HTTP(S) banner probe. No API key."))
             .child(heading("Domain or IP - type or Ctrl+V, then Enter"))
             .child(mono_block(vec![format!("{}|", self.recon_input)]))
-            .when_some(self.recon_out.clone(), |d, o| d.child(heading("Result")).child(mono_block(o)))
+            .when_some(self.recon_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("recon-clip", "Recon", body, cx))).child(mono_block(o))
+            })
             .child(div().text_xs().text_color(rgb(th().dim)).child("Queries leave this machine: the target you enter is sent to Cloudflare DNS and contacted directly. Authorized targets only."))
             .into_any_element()
     }
@@ -1155,7 +1200,10 @@ impl Toolkit {
             .child(div().text_sm().text_color(rgb(th().muted)).child("Keyless public feeds: a CVE id is checked against the CISA Known Exploited Vulnerabilities catalog; an IPv4 is checked against the abuse.ch Feodo Tracker botnet-C2 blocklist."))
             .child(heading("CVE id or IPv4 - type or Ctrl+V, then Enter"))
             .child(mono_block(vec![format!("{}|", self.ti_input)]))
-            .when_some(self.ti_out.clone(), |d, o| d.child(heading("Result")).child(mono_block(o)))
+            .when_some(self.ti_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("ti-clip", "Threat intel", body, cx))).child(mono_block(o))
+            })
             .child(div().text_xs().text_color(rgb(th().dim)).child("Fetches live feeds from cisa.gov and abuse.ch. The indicator is matched locally against the downloaded feed."))
             .into_any_element()
     }
@@ -1420,11 +1468,34 @@ impl Toolkit {
     }
 
     fn send_clippy(&mut self, cx: &mut Context<Self>) {
-        if self.clippy_busy {
-            return;
-        }
         let text = self.clippy_input.trim().to_string();
         if text.is_empty() {
+            return;
+        }
+        self.clippy_input.clear();
+        self.run_clippy(text, cx);
+    }
+
+    /// Pipe a tool's result into Clippy: switch to the assistant and ask it to
+    /// analyse / decode / deobfuscate / translate the given output.
+    fn clippy_analyze(&mut self, title: String, body: String, cx: &mut Context<Self>) {
+        if body.trim().is_empty() {
+            return;
+        }
+        // keep the context bounded so a huge result does not blow the prompt
+        let body: String = body.chars().take(6000).collect();
+        let prompt = format!(
+            "This is the \"{title}\" output from a reverse-engineering tool. Explain what it \
+             means. If it contains encoded, obfuscated, hashed, or non-English text, decode / \
+             deobfuscate / translate it and explain. Be concise.\n\n{body}"
+        );
+        self.go(View::Clippy, cx);
+        self.run_clippy(prompt, cx);
+    }
+
+    /// Shared send path: push a user turn, run the local model, append the reply.
+    fn run_clippy(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.clippy_busy {
             return;
         }
         let engine = match self.ensure_engine() {
@@ -1436,7 +1507,6 @@ impl Toolkit {
         };
         self.clippy_log.push((true, text));
         clippy::save_history(&self.clippy_log);
-        self.clippy_input.clear();
         self.clippy_busy = true;
         self.clippy_status = "Clippy is thinking (running locally)...".into();
         let history = self.clippy_log.clone();
@@ -1651,7 +1721,10 @@ impl Toolkit {
             .child(heading("Input: modulus, exponent, optional ciphertext - type or Ctrl+V, then Enter"))
             .child(mono_block(vec![format!("{}|", self.crypto_input)]))
             .child(div().text_xs().text_color(rgb(th().dim)).child("Format: n e [c]  (decimal or 0x hex, space or newline separated). Example: 3233 17 2790"))
-            .when_some(self.crypto_out.clone(), |d, lines| d.child(heading("Result")).child(mono_block(lines)))
+            .when_some(self.crypto_out.clone(), |d, lines| {
+                let body = lines.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("crypto-clip", "RSA attack", body, cx))).child(mono_block(lines))
+            })
             .child(div().pt_2().text_xs().text_color(rgb(th().dim)).child("shortcut: 128-bit solver (moduli up to ~2^126), for CTF and teaching keys. For authorized use only."))
             .into_any_element()
     }
@@ -1698,7 +1771,15 @@ impl Toolkit {
                     .child(button("clr-ex", "Clear").on_click(cx.listener(|this, _, _, cx| {
                         this.ex_input.clear();
                         cx.notify();
-                    }))),
+                    })))
+                    .child({
+                        let body = format!(
+                            "argument: {arg}\noffset: {}\nde Bruijn pattern: {size} bytes\nshellcodes: {}",
+                            offset.map_or("n/a".to_string(), |o| o.to_string()),
+                            exploit::shellcodes().iter().map(|s| format!("{} [{}]", s.name, s.arch)).collect::<Vec<_>>().join(", ")
+                        );
+                        self.clippy_btn("ex-clip", "Exploit kit", body, cx)
+                    }),
             )
             .child(div().text_lg().child("Exploit kit (native)"))
             .child(div().text_sm().text_color(rgb(th().warn)).child("For authorized testing only. Nothing here is executed."))
@@ -1809,7 +1890,7 @@ impl Toolkit {
             .child(recipe)
             .child(heading(input_label))
             .child(mono_block(self.chef_input.lines().take(40).map(|l| l.to_string()).chain(std::iter::once("|".into()))))
-            .child(heading("Output"))
+            .child(div().flex().gap_2().items_center().child(heading("Output")).child(self.clippy_btn("chef-clip", "CyberChef output", out_text.clone(), cx)))
             .when_some(out_err, |d, e| d.child(div().text_sm().text_color(rgb(th().error)).child(e)))
             .child(mono_block(out_text.lines().take(MAX_ROWS).map(|l| l.to_string())))
             .child(heading("XOR brute-force (top single-byte keys, by printability)"))
