@@ -4962,7 +4962,7 @@ dependencies = [
 
 [[package]]
 name = "reverse-toolkit"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "candle-core",
  "candle-transformers",
