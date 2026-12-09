@@ -15,18 +15,23 @@ mod office;
 mod pcap;
 mod reverse;
 mod secrets;
+mod settings;
+mod theme;
 mod transforms;
 mod uefi;
 mod update;
 mod yara;
 
 use gpui::{
-    AnyElement, App, Application, Bounds, ClipboardItem, Context, ExternalPaths, FocusHandle, KeyDownEvent,
-    PathPromptOptions, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px,
-    rgb, size,
+    AnyElement, App, Application, Bounds, ClipboardItem, Context, ExternalPaths, FocusHandle, Image, ImageFormat,
+    KeyDownEvent, PathPromptOptions, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
+    img, prelude::*, px, rgb, size,
 };
 use catalog::{parse_catalog, Category, Engine, Tool};
+use settings::Settings;
 use std::path::PathBuf;
+use std::sync::Arc;
+use theme::th;
 use transforms::Op;
 
 const MONO: &str = "Noto Sans Mono"; // bundled (assets/fonts, OFL) so tables align on every OS
@@ -157,6 +162,7 @@ enum View {
     Exploit,
     Coverage,
     Updates,
+    Settings,
 }
 
 struct Toolkit {
@@ -177,20 +183,22 @@ struct Toolkit {
     pending: Option<Tab>, // engine tab to open after the file picker returns
     updates: Option<Result<update::Status, String>>,
     upd_msg: Option<String>,
+    settings: Settings,
+    logo: Arc<Image>,
     _job: Option<Task<()>>,
     _upd_job: Option<Task<()>>,
 }
 
 fn button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
-    div().id(id.into()).px_3().py_1().rounded_md().text_sm().bg(rgb(0x2b3140)).hover(|d| d.bg(rgb(0x3a4256))).cursor_pointer().child(label.into())
+    div().id(id.into()).px_3().py_1().rounded_md().text_sm().bg(rgb(th().surface)).hover(|d| d.bg(rgb(th().surface_hi))).cursor_pointer().child(label.into())
 }
 
 fn heading(t: impl Into<SharedString>) -> gpui::Div {
-    div().pt_3().text_xs().text_color(rgb(0x7aa2f7)).child(t.into())
+    div().pt_3().text_xs().text_color(rgb(th().accent)).child(t.into())
 }
 
 fn mono_block(lines: impl IntoIterator<Item = String>) -> gpui::Div {
-    let mut d = div().flex_none().flex().flex_col().p_3().rounded_md().bg(rgb(0x1b1e25)).text_xs().font_family(MONO);
+    let mut d = div().flex_none().flex().flex_col().p_3().rounded_md().bg(rgb(th().panel)).text_xs().font_family(MONO);
     for l in lines {
         d = d.child(div().min_h(px(14.)).child(l));
     }
@@ -232,6 +240,8 @@ impl Toolkit {
             pending: None,
             updates: None,
             upd_msg: None,
+            settings: Settings::load(),
+            logo: Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../assets/kultura.png").to_vec())),
             _job: None,
             _upd_job: None,
         }
@@ -366,7 +376,7 @@ impl Toolkit {
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut side = div().id("sidebar").w(px(230.)).h_full().flex_none().overflow_y_scroll().bg(rgb(0x14161b)).p_2().gap_1().flex().flex_col();
+        let mut side = div().id("sidebar-content").flex_1().min_h(px(0.)).overflow_y_scroll().p_2().gap_1().flex().flex_col();
         side = side.child(heading("ENGINES").pt_1());
         for (label, id) in [
             ("Analyze file", "nav-an"),
@@ -375,13 +385,16 @@ impl Toolkit {
             ("Exploit kit", "nav-exploit"),
             ("Engine coverage", "nav-cov"),
             ("Check updates", "nav-upd"),
+            ("Settings", "nav-set"),
         ] {
-            side = side.child(button(id, label).bg(rgb(0x1f2530)).on_click(cx.listener(move |this, _, _, cx| match id {
+            let active = matches!((id, &self.view), ("nav-set", View::Settings));
+            side = side.child(button(id, label).bg(rgb(th().nav)).when(active, |d| d.bg(rgb(th().surface_hi)).text_color(rgb(th().text_hi))).on_click(cx.listener(move |this, _, _, cx| match id {
                 "nav-chef" => this.go(View::Chef, cx),
                 "nav-crack" => this.go(View::Crack, cx),
                 "nav-exploit" => this.go(View::Exploit, cx),
                 "nav-cov" => this.go(View::Coverage, cx),
                 "nav-upd" => this.check_updates(true, cx),
+                "nav-set" => this.go(View::Settings, cx),
                 _ => this.start_analysis(cx),
             })));
         }
@@ -400,18 +413,29 @@ impl Toolkit {
                     .flex()
                     .justify_between()
                     .text_sm()
-                    .text_color(rgb(if active { 0xffffff } else { 0xa8adb8 }))
-                    .when(active, |d| d.bg(rgb(0x2b3140)))
-                    .hover(|d| d.bg(rgb(0x232833)))
+                    .text_color(rgb(if active { th().text_hi } else { th().muted }))
+                    .when(active, |d| d.bg(rgb(th().surface)))
+                    .hover(|d| d.bg(rgb(th().hover)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected = sel;
                         this.go(View::Catalog, cx);
                     }))
                     .child(name)
-                    .child(div().text_color(rgb(0x6b7280)).child(n.to_string())),
+                    .child(div().text_color(rgb(th().dim)).child(n.to_string())),
             );
         }
-        side
+        let footer = div()
+            .flex_none()
+            .px_3()
+            .py_3()
+            .border_t_1()
+            .border_color(rgb(th().border))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Powered by"))
+            .child(img(self.logo.clone()).w(px(150.)).h(px(22.)));
+        div().id("sidebar").w(px(230.)).h_full().flex_none().bg(rgb(th().bg1)).flex().flex_col().child(side).child(footer)
     }
 
     fn render_catalog(&self, cx: &mut Context<Self>) -> (AnyElement, usize) {
@@ -437,8 +461,8 @@ impl Toolkit {
                         .px_3()
                         .py_2()
                         .rounded_md()
-                        .bg(rgb(0x1b1e25))
-                        .hover(|d| d.bg(rgb(0x222631)))
+                        .bg(rgb(th().panel))
+                        .hover(|d| d.bg(rgb(th().hover)))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| match engine {
                             Some(Engine::Chef) => this.go(View::Chef, cx),
@@ -461,27 +485,27 @@ impl Toolkit {
                                 .flex()
                                 .gap_2()
                                 .items_center()
-                                .child(div().text_color(rgb(0xe5e7eb)).child(t.name.clone()))
-                                .when_some(t.engine, |d, e| d.child(div().px_2().rounded_md().text_xs().bg(rgb(0x24402f)).text_color(rgb(0x9ece6a)).child(format!("native: {}", e.label()))))
-                                .when(t.engine.is_none(), |d| d.child(div().px_2().rounded_md().text_xs().bg(rgb(0x2b3140)).text_color(rgb(0x7f8796)).child("reference"))),
+                                .child(div().text_color(rgb(th().text)).child(t.name.clone()))
+                                .when_some(t.engine, |d, e| d.child(div().px_2().rounded_md().text_xs().bg(rgb(th().good_bg)).text_color(rgb(th().good)).child(format!("native: {}", e.label()))))
+                                .when(t.engine.is_none(), |d| d.child(div().px_2().rounded_md().text_xs().bg(rgb(th().surface)).text_color(rgb(th().dim)).child("reference"))),
                         )
-                        .child(div().text_xs().text_color(rgb(0x7f8796)).child(t.url.clone()))
-                        .when(!t.note.is_empty(), |d| d.child(div().text_xs().text_color(rgb(0xe0af68)).child(t.note.clone()))),
+                        .child(div().text_xs().text_color(rgb(th().dim)).child(t.url.clone()))
+                        .when(!t.note.is_empty(), |d| d.child(div().text_xs().text_color(rgb(th().warn)).child(t.note.clone()))),
                 );
             }
         }
         if shown == 0 {
-            list = list.child(div().p_4().text_color(rgb(0x7f8796)).child("No matches."));
+            list = list.child(div().p_4().text_color(rgb(th().dim)).child("No matches."));
         }
         (list.into_any_element(), shown)
     }
 
     fn render_reverse(&self, name: &str, res: Option<&Result<reverse::Reversed, String>>, cx: &mut Context<Self>) -> AnyElement {
         let pane = div().id("reverse").flex_1().overflow_y_scroll().p_4().flex().flex_col().gap_3();
-        let muted = |t: String| div().text_sm().text_color(rgb(0x7f8796)).child(t);
+        let muted = |t: String| div().text_sm().text_color(rgb(th().dim)).child(t);
         match res {
             None => pane.child(div().flex().child(self.back(cx))).child(div().text_lg().child(name.to_string())).child(muted("Fetching metadata, README and file tree, then writing the prompt...".into())),
-            Some(Err(e)) => pane.child(div().flex().child(self.back(cx))).child(div().text_lg().child(name.to_string())).child(div().text_color(rgb(0xf7768e)).child(e.clone())),
+            Some(Err(e)) => pane.child(div().flex().child(self.back(cx))).child(div().text_lg().child(name.to_string())).child(div().text_color(rgb(th().error)).child(e.clone())),
             Some(Ok(r)) => {
                 let (prompt, gh) = (r.prompt.clone(), format!("https://github.com/{}", r.repo.full_name));
                 let gr = gh.replacen("github.com", "gitreverse.com", 1);
@@ -494,7 +518,7 @@ impl Toolkit {
                 .into_iter()
                 .flatten()
                 .collect();
-                let mut text = div().flex().flex_col().p_3().rounded_md().bg(rgb(0x1b1e25)).text_sm();
+                let mut text = div().flex().flex_col().p_3().rounded_md().bg(rgb(th().panel)).text_sm();
                 for line in r.prompt.lines() {
                     text = text.child(div().min_h(px(14.)).child(line.to_string()));
                 }
@@ -510,7 +534,7 @@ impl Toolkit {
                 .child(div().text_lg().child(format!("{} -> reverse-engineered prompt", r.repo.full_name)))
                 .child(muted(r.repo.description.clone()))
                 .child(muted(facts.join("  .  ")))
-                .child(div().text_xs().text_color(rgb(0xe0af68)).child(r.source.clone()))
+                .child(div().text_xs().text_color(rgb(th().warn)).child(r.source.clone()))
                 .child(text)
             }
         }
@@ -522,7 +546,7 @@ impl Toolkit {
         let top = div().flex().gap_2().child(self.back(cx)).child(button("open2", "Open file...").on_click(cx.listener(|this, _, _, cx| this.open_file(cx))));
         let b = match res {
             None => return pane.child(top).child("Analyzing...").into_any_element(),
-            Some(Err(e)) => return pane.child(top).child(div().text_color(rgb(0xf7768e)).child(e.clone())).into_any_element(),
+            Some(Err(e)) => return pane.child(top).child(div().text_color(rgb(th().error)).child(e.clone())).into_any_element(),
             Some(Ok(b)) => b,
         };
         let mut tabs = div().flex().flex_wrap().gap_1().py_1();
@@ -530,8 +554,8 @@ impl Toolkit {
             let (t, active) = (*t, *t == tab);
             tabs = tabs.child(
                 button(format!("tab-{label}"), *label)
-                    .when(active, |d| d.bg(rgb(0x3a4256)).text_color(rgb(0xffffff)))
-                    .when(!active, |d| d.bg(rgb(0x1b1e25)))
+                    .when(active, |d| d.bg(rgb(th().surface_hi)).text_color(rgb(th().text_hi)))
+                    .when(!active, |d| d.bg(rgb(th().panel)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let View::Analysis(_, cur) = &mut this.view {
                             *cur = t;
@@ -577,7 +601,7 @@ impl Toolkit {
             .flex_col()
             .gap_2()
             .child(mono_block(overview))
-            .when(!r.notes.is_empty(), |d| d.child(div().text_sm().text_color(rgb(0xe0af68)).children(r.notes.iter().map(|n| div().child(format!("- {n}"))))))
+            .when(!r.notes.is_empty(), |d| d.child(div().text_sm().text_color(rgb(th().warn)).children(r.notes.iter().map(|n| div().child(format!("- {n}"))))))
             .child(heading(format!("Sections ({})", r.sections.len())))
             .child(mono_block(sections))
             .child(heading(format!("Libraries ({})", r.libraries.len())))
@@ -609,7 +633,7 @@ impl Toolkit {
             .flex_col()
             .p_2()
             .rounded_md()
-            .bg(rgb(0x1b1e25))
+            .bg(rgb(th().panel))
             .text_xs()
             .font_family(MONO);
         for (i, f) in b.funcs.iter().take(400).enumerate() {
@@ -619,8 +643,8 @@ impl Toolkit {
                     .px_1()
                     .min_h(px(14.))
                     .cursor_pointer()
-                    .when(i == sel, |d| d.bg(rgb(0x2b3140)).text_color(rgb(0xffffff)))
-                    .hover(|d| d.bg(rgb(0x232833)))
+                    .when(i == sel, |d| d.bg(rgb(th().surface)).text_color(rgb(th().text_hi)))
+                    .hover(|d| d.bg(rgb(th().hover)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.func_sel = i;
                         cx.notify();
@@ -659,7 +683,7 @@ impl Toolkit {
                 .gap_2()
                 .child(heading("Micro-emulator: entry point on a synthetic stack"))
                 .child(mono_block(emu::describe(r, 400)))
-                .child(div().text_xs().text_color(rgb(0x7f8796)).child(
+                .child(div().text_xs().text_color(rgb(th().dim)).child(
                     "Subset: mov, lea, add/sub, logic, push/pop, branches, call/ret. No syscalls and no execution of the file. Other instructions stop the run.",
                 ))
                 .into_any_element(),
@@ -738,7 +762,7 @@ impl Toolkit {
             .when_some(b.uefi.as_ref(), |d, fw| {
                 d.child(heading(format!("UEFI firmware volumes ({}) - {} files", fw.volumes.len(), fw.files.len())))
                     .child(mono_block(uefi::describe(fw, 400)))
-                    .child(div().text_xs().text_color(rgb(0x7f8796)).child("Volumes, FFS files and section types. Compressed sections are listed but not decompressed, and no code is run."))
+                    .child(div().text_xs().text_color(rgb(th().dim)).child("Volumes, FFS files and section types. Compressed sections are listed but not decompressed, and no code is run."))
             })
             .child(heading("Entropy map (long/dense bar = packed or encrypted)"))
             .child(mono_block(bars))
@@ -799,7 +823,7 @@ impl Toolkit {
                     .gap_2()
                     .child(heading(format!("Android DEX - {} classes", info.classes.len())))
                     .child(mono_block(dex::describe(info, MAX_ROWS)))
-                    .child(div().text_xs().text_color(rgb(0x7f8796)).child("Header, type table and class list. Method bodies are not decompiled; use the Functions tab for native code."))
+                    .child(div().text_xs().text_color(rgb(th().dim)).child("Header, type table and class list. Method bodies are not decompiled; use the Functions tab for native code."))
                     .into_any_element(),
             };
         }
@@ -812,7 +836,7 @@ impl Toolkit {
                     .gap_2()
                     .child(heading(format!("{} - OLE compound file", doc.kind)))
                     .child(mono_block(office::describe(doc, MAX_ROWS)))
-                    .child(div().text_xs().text_color(rgb(0x7f8796)).child("OLE stream list only: mini streams are not extracted and VBA source is not decompiled. Macro module names come from directory entries next to the VBA storage."))
+                    .child(div().text_xs().text_color(rgb(th().dim)).child("OLE stream list only: mini streams are not extracted and VBA source is not decompiled. Macro module names come from directory entries next to the VBA storage."))
                     .into_any_element(),
             };
         }
@@ -828,7 +852,7 @@ impl Toolkit {
                     .flex_col()
                     .gap_2()
                     .child(heading(format!("{} - {} entries", a.kind, a.total)))
-                    .when(!a.notes.is_empty(), |d| d.child(div().text_sm().text_color(rgb(0xe0af68)).children(a.notes.iter().map(|n| div().child(format!("- {n}"))))))
+                    .when(!a.notes.is_empty(), |d| d.child(div().text_sm().text_color(rgb(th().warn)).children(a.notes.iter().map(|n| div().child(format!("- {n}"))))))
                     .child(mono_block(entries))
                     .into_any_element()
             }
@@ -840,7 +864,7 @@ impl Toolkit {
         let mut picker = div().flex().gap_1();
         for a in algos {
             let active = self.crack_algo == a;
-            picker = picker.child(button(format!("algo-{}", a.name()), a.name()).when(active, |d| d.bg(rgb(0x3a4256)).text_color(rgb(0xffffff))).on_click(cx.listener(move |this, _, _, cx| {
+            picker = picker.child(button(format!("algo-{}", a.name()), a.name()).when(active, |d| d.bg(rgb(th().surface_hi)).text_color(rgb(th().text_hi))).on_click(cx.listener(move |this, _, _, cx| {
                 this.crack_algo = a;
                 cx.notify();
             })));
@@ -854,7 +878,7 @@ impl Toolkit {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().flex().gap_2().child(self.back(cx)).child(button("open4", "Load wordlist file...").on_click(cx.listener(|this, _, _, cx| this.open_file(cx)))).child(button("run-crack", "Crack (Enter)").bg(rgb(0x24402f)).on_click(cx.listener(|this, _, _, cx| this.start_crack(cx)))))
+            .child(div().flex().gap_2().child(self.back(cx)).child(button("open4", "Load wordlist file...").on_click(cx.listener(|this, _, _, cx| this.open_file(cx)))).child(button("run-crack", "Crack (Enter)").bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_crack(cx)))))
             .child(div().text_lg().child("Hash cracker (native)"))
             .child(heading("Algorithm"))
             .child(picker)
@@ -862,11 +886,11 @@ impl Toolkit {
             .child(mono_block(vec![format!("{}|", self.crack_input)]))
             .when(!self.crack_input.trim().is_empty(), |d| {
                 let ids = detect::identify_hash(self.crack_input.trim());
-                d.child(div().text_xs().text_color(rgb(0x7aa2f7)).child(if ids.is_empty() { "hash type: unrecognised".to_string() } else { format!("looks like: {}", ids.join(", ")) }))
+                d.child(div().text_xs().text_color(rgb(th().accent)).child(if ids.is_empty() { "hash type: unrecognised".to_string() } else { format!("looks like: {}", ids.join(", ")) }))
             })
             .child(heading(format!("Wordlist: {wordlist}")))
             .when_some(self.crack_out.clone(), |d, o| d.child(heading("Result")).child(mono_block(vec![o])))
-            .child(div().text_xs().text_color(rgb(0x7f8796)).child("Dictionary first, then incremental brute (a-z0-9, <=4 chars). For authorized testing only."))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Dictionary first, then incremental brute (a-z0-9, <=4 chars). For authorized testing only."))
             .into_any_element()
     }
 
@@ -909,16 +933,102 @@ impl Toolkit {
         cx.notify();
         let dest2 = dest.clone();
         self._upd_job = Some(cx.spawn(async move |this, cx| {
-            let res = cx.background_executor().spawn(async move { update::download(&url, &dest2) }).await;
+            // Download, then self-replace and relaunch into the new build, all off the UI thread.
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    update::download(&url, &dest2).map(|n| (n, dest2))
+                })
+                .await;
+            let (bytes, dest3) = match outcome {
+                Ok(v) => v,
+                Err(e) => {
+                    this.update(cx, |this, cx| {
+                        this.upd_msg = Some(format!("Download failed: {e}"));
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            // Try to apply (replace the running binary) on a background thread.
+            let applied = cx.background_executor().spawn(async move { update::apply(&dest3) }).await;
             this.update(cx, |this, cx| {
-                this.upd_msg = Some(match res {
-                    Ok(n) => format!("Saved {n} bytes to {}. Close the app, then install it with install/install.sh or by replacing the binary.", dest.display()),
-                    Err(e) => format!("Download failed: {e}"),
-                });
-                cx.notify();
+                match applied {
+                    Ok(exe) => {
+                        this.upd_msg = Some("Update installed - restarting into the new build...".into());
+                        cx.notify();
+                        update::relaunch(&exe); // spawns the new build and exits this process
+                    }
+                    Err(e) => {
+                        this.upd_msg = Some(format!(
+                            "Saved {bytes} bytes to {}. Auto-install was skipped ({e}); install it with install/install.sh or by replacing the binary, then relaunch.",
+                            dest.display()
+                        ));
+                        cx.notify();
+                    }
+                }
             })
             .ok();
         }));
+    }
+
+    fn apply_settings(&mut self) {
+        self.settings.save();
+    }
+
+    fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut theme_row = div().flex().flex_wrap().gap_1();
+        for (id, label) in theme::THEMES {
+            let (id, active) = (*id, self.settings.theme == *id);
+            theme_row = theme_row.child(button(format!("th-{id}"), *label).when(active, |d| d.bg(rgb(th().surface_hi)).text_color(rgb(th().text_hi))).on_click(cx.listener(move |this, _, _, cx| {
+                this.settings.theme = id;
+                this.apply_settings();
+                cx.notify();
+            })));
+        }
+        let accent_enabled = self.settings.theme == theme::DEFAULT_ID;
+        let mut accent_row = div().flex().flex_wrap().gap_2().items_center();
+        for (color, name) in theme::ACCENTS {
+            let (color, active) = (*color, self.settings.accent == *color && accent_enabled);
+            accent_row = accent_row.child(
+                div()
+                    .id(SharedString::from(format!("acc-{color:06x}")))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings.accent = color;
+                        this.settings.theme = theme::DEFAULT_ID; // accent implies the Default theme
+                        this.apply_settings();
+                        cx.notify();
+                    }))
+                    .child(div().w(px(30.)).h(px(22.)).rounded_md().bg(rgb(color)).border_2().border_color(rgb(if active { th().text_hi } else { th().border })))
+                    .child(div().text_xs().text_color(rgb(if active { th().text } else { th().dim })).child(SharedString::from(*name))),
+            );
+        }
+        div()
+            .id("settings")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(div().flex().child(self.back(cx)))
+            .child(div().text_lg().child("Settings"))
+            .child(heading("THEME"))
+            .child(theme_row)
+            .child(heading("ACCENT (Default theme) - the other colors"))
+            .child(accent_row)
+            .when(!accent_enabled, |d| d.child(div().text_xs().text_color(rgb(th().dim)).child("Black & White and Grayscale stay monochrome; pick an accent to switch back to the Default theme.")))
+            .child(heading("UPDATES"))
+            .child(button("set-upd", "Open Check updates").on_click(cx.listener(|this, _, _, cx| this.check_updates(true, cx))))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Check updates downloads the build for your system and restarts into it (single-file builds; archive builds install manually)."))
+            .child(div().pt_2().text_xs().text_color(rgb(th().dim)).child(settings::config_path().map_or("Settings are not persisted (no config dir).".to_string(), |p| format!("Saved to {}", p.display()))))
+            .into_any_element()
     }
 
     fn render_updates(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -937,7 +1047,7 @@ impl Toolkit {
                     .gap_2()
                     .child(self.back(cx))
                     .child(button("upd-again", "Check again").on_click(cx.listener(|this, _, _, cx| this.check_updates(false, cx))))
-                    .child(button("upd-dl", "Download for this system").bg(rgb(0x24402f)).on_click(cx.listener(|this, _, _, cx| this.download_update(cx))))
+                    .child(button("upd-dl", "Update & restart").bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.download_update(cx))))
                     .when_some(self.updates.as_ref().and_then(|u| u.as_ref().ok()).and_then(|s| s.release.as_ref()), |d, r| {
                         let url = r.url.clone();
                         d.child(button("upd-page", "Open release page").on_click(move |_, _, cx| cx.open_url(&url)))
@@ -946,14 +1056,14 @@ impl Toolkit {
             )
             .child(div().text_lg().child("Updates"));
         pane = match &self.updates {
-            None => pane.child(div().text_sm().text_color(rgb(0x7f8796)).child("Checking GitHub for the latest release and the newest commit on main...")),
+            None => pane.child(div().text_sm().text_color(rgb(th().dim)).child("Checking GitHub for the latest release and the newest commit on main...")),
             Some(Err(e)) => pane
-                .child(div().text_sm().text_color(rgb(0xf7768e)).child(e.clone()))
-                .child(div().text_xs().text_color(rgb(0x7f8796)).child("If the rate limit is hit, set GITHUB_TOKEN and check again.")),
+                .child(div().text_sm().text_color(rgb(th().error)).child(e.clone()))
+                .child(div().text_xs().text_color(rgb(th().dim)).child("If the rate limit is hit, set GITHUB_TOKEN and check again.")),
             Some(Ok(s)) => pane.child(mono_block(update::summary(s))).child(
                 div()
                     .text_sm()
-                    .text_color(if s.update_available { rgb(0x9ece6a) } else { rgb(0xa8adb8) })
+                    .text_color(if s.update_available { rgb(th().good) } else { rgb(th().muted) })
                     .child(if s.update_available { "Update available." } else { "This build matches the latest release on main." }),
             ),
         };
@@ -963,7 +1073,7 @@ impl Toolkit {
         pane.child(
             div()
                 .text_xs()
-                .text_color(rgb(0x7f8796))
+                .text_color(rgb(th().dim))
                 .child("The updater never replaces a running binary. It saves the release asset for this system so you can close the app and install it."),
         )
         .into_any_element()
@@ -980,7 +1090,7 @@ impl Toolkit {
             .gap_2()
             .child(div().flex().gap_2().child(self.back(cx)))
             .child(div().text_lg().child("Catalog coverage: every tool row maps to a native engine"))
-            .child(div().text_sm().text_color(rgb(0xa8adb8)).child(
+            .child(div().text_sm().text_color(rgb(th().muted)).child(
                 "Click a catalog entry to open its native engine. Practice environments, link collections and research organisations are references, not tools, so they keep their links.",
             ));
         for cat in &self.cats {
@@ -1047,7 +1157,7 @@ impl Toolkit {
                     }))),
             )
             .child(div().text_lg().child("Exploit kit (native)"))
-            .child(div().text_sm().text_color(rgb(0xe0af68)).child("For authorized testing only. Nothing here is executed."))
+            .child(div().text_sm().text_color(rgb(th().warn)).child("For authorized testing only. Nothing here is executed."))
             .child(heading("Argument: a number sets the pattern length, text is the offset needle, hex bytes are bad characters"))
             .child(mono_block(vec![format!("{}|", self.ex_input)]))
             .child(heading(format!("De Bruijn pattern ({size} bytes)")))
@@ -1113,10 +1223,10 @@ impl Toolkit {
 
         let mut recipe = div().flex().flex_wrap().gap_1().items_center();
         if self.recipe.is_empty() {
-            recipe = recipe.child(div().text_sm().text_color(rgb(0x7f8796)).child("Recipe empty - click operations above. Output updates live."));
+            recipe = recipe.child(div().text_sm().text_color(rgb(th().dim)).child("Recipe empty - click operations above. Output updates live."));
         }
         for (i, op) in self.recipe.iter().enumerate() {
-            recipe = recipe.child(button(format!("chip-{i}"), format!("{}  x", op.name())).bg(rgb(0x24402f)).on_click(cx.listener(move |this, _, _, cx| {
+            recipe = recipe.child(button(format!("chip-{i}"), format!("{}  x", op.name())).bg(rgb(th().good_bg)).on_click(cx.listener(move |this, _, _, cx| {
                 this.recipe.remove(i);
                 cx.notify();
             })));
@@ -1156,7 +1266,7 @@ impl Toolkit {
             .child(heading(input_label))
             .child(mono_block(self.chef_input.lines().take(40).map(|l| l.to_string()).chain(std::iter::once("|".into()))))
             .child(heading("Output"))
-            .when_some(out_err, |d, e| d.child(div().text_sm().text_color(rgb(0xf7768e)).child(e)))
+            .when_some(out_err, |d, e| d.child(div().text_sm().text_color(rgb(th().error)).child(e)))
             .child(mono_block(out_text.lines().take(MAX_ROWS).map(|l| l.to_string())))
             .child(heading("XOR brute-force (top single-byte keys, by printability)"))
             .child(mono_block(
@@ -1171,6 +1281,7 @@ impl Render for Toolkit {
         if !self.focus.is_focused(window) {
             self.focus.focus(window);
         }
+        theme::set(theme::palette(self.settings.theme, self.settings.accent));
         let (catalog, shown) = self.render_catalog(cx);
         let body = match &self.view {
             View::Catalog => catalog,
@@ -1181,6 +1292,7 @@ impl Render for Toolkit {
             View::Exploit => self.render_exploit(cx),
             View::Coverage => self.render_coverage(cx),
             View::Updates => self.render_updates(cx),
+            View::Settings => self.render_settings(cx),
         };
         let search = if self.query.is_empty() { "Type to filter . owner/repo Enter reverses".to_string() } else { format!("Filter: {}|  ({shown})", self.query) };
         let file = self.file.as_ref().and_then(|p| p.file_name()).map_or("no file (drop one here)".into(), |n| n.to_string_lossy().to_string());
@@ -1195,8 +1307,8 @@ impl Render for Toolkit {
             }))
             .size_full()
             .flex()
-            .bg(rgb(0x101216))
-            .text_color(rgb(0xe5e7eb))
+            .bg(rgb(th().bg0))
+            .text_color(rgb(th().text))
             .child(self.render_sidebar(cx))
             .child(
                 div()
@@ -1211,19 +1323,19 @@ impl Render for Toolkit {
                             .px_4()
                             .py_3()
                             .border_b_1()
-                            .border_color(rgb(0x262a33))
+                            .border_color(rgb(th().border))
                             .flex()
                             .items_center()
                             .gap_3()
                             .child(div().text_lg().flex_none().child("Reverse Toolkit"))
                             .child(button("open", "Open file... (Ctrl+O)").on_click(cx.listener(|this, _, _, cx| this.open_file(cx))))
-                            .child(div().text_sm().text_color(rgb(0xa8adb8)).flex_none().child(file))
+                            .child(div().text_sm().text_color(rgb(th().muted)).flex_none().child(file))
                             .when(self.updates.as_ref().is_some_and(|u| u.as_ref().is_ok_and(|s| s.update_available)), |d| {
-                                d.child(button("upd-badge", "Update available").bg(rgb(0x24402f)).on_click(cx.listener(|this, _, _, cx| this.go(View::Updates, cx))))
+                                d.child(button("upd-badge", "Update available").bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.go(View::Updates, cx))))
                             })
-                            .child(div().flex_1().min_w(px(0.)).overflow_hidden().flex().justify_end().text_sm().text_color(rgb(0xa8adb8)).child(search)),
+                            .child(div().flex_1().min_w(px(0.)).overflow_hidden().flex().justify_end().text_sm().text_color(rgb(th().muted)).child(search)),
                     )
-                    .when_some(self.status.clone(), |d, s| d.child(div().px_4().py_1().text_sm().bg(rgb(0x2a2414)).text_color(rgb(0xe0af68)).child(s)))
+                    .when_some(self.status.clone(), |d, s| d.child(div().px_4().py_1().text_sm().bg(rgb(th().warn_bg)).text_color(rgb(th().warn)).child(s)))
                     .child(body),
             )
     }

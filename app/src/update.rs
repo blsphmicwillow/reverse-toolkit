@@ -177,6 +177,53 @@ pub fn download(url: &str, dest: &std::path::Path) -> Result<u64, String> {
     Ok(bytes.len() as u64)
 }
 
+/// The executable to replace/relaunch. When running as a Linux AppImage,
+/// `current_exe()` points inside the mount, so prefer $APPIMAGE.
+fn self_path() -> Result<std::path::PathBuf, String> {
+    if let Some(ai) = std::env::var_os("APPIMAGE") {
+        return Ok(std::path::PathBuf::from(ai));
+    }
+    std::env::current_exe().map_err(|e| e.to_string())
+}
+
+/// Replace the running build with a freshly downloaded single-file build and return
+/// the path to relaunch. Only for platforms whose asset is a runnable binary (Linux
+/// AppImage, Windows .exe); archive builds (macOS .zip, FreeBSD .tar.gz) are rejected
+/// so the caller can fall back to a manual-install message.
+pub fn apply(downloaded: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let name = downloaded.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if name.ends_with(".zip") || name.ends_with(".tar.gz") {
+        return Err("this build ships as an archive; extract and replace it manually".into());
+    }
+    let target = self_path()?;
+    #[cfg(windows)]
+    {
+        // A running .exe cannot be overwritten; move it aside, then copy the new one in.
+        let old = target.with_extension("old");
+        let _ = std::fs::remove_file(&old);
+        std::fs::rename(&target, &old).map_err(|e| format!("set aside current exe: {e}"))?;
+        std::fs::copy(downloaded, &target).map_err(|e| format!("write new exe: {e}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Replace in place; a cross-filesystem rename falls back to copy.
+        if std::fs::rename(downloaded, &target).is_err() {
+            std::fs::copy(downloaded, &target).map_err(|e| format!("write new build: {e}"))?;
+        }
+        let mut perm = std::fs::metadata(&target).map_err(|e| e.to_string())?.permissions();
+        perm.set_mode(0o755);
+        std::fs::set_permissions(&target, perm).map_err(|e| e.to_string())?;
+    }
+    Ok(target)
+}
+
+/// Spawn the updated build and exit, so the app reloads into the new version.
+pub fn relaunch(exe: &std::path::Path) -> ! {
+    let _ = std::process::Command::new(exe).spawn();
+    std::process::exit(0);
+}
+
 pub fn summary(s: &Status) -> Vec<String> {
     let mut out = vec![format!("This build: {} (commit {})", VERSION, BUILD_SHA)];
     match &s.release {

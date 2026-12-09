@@ -1,0 +1,65 @@
+//! Persisted UI preferences (theme + accent). Stored in the OS config dir as a
+//! small JSON file. Update checks live in `update.rs`, not here.
+
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Settings {
+    pub theme: u8,   // crate::theme id
+    pub accent: u32, // crate::theme accent
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { theme: crate::theme::DEFAULT_ID, accent: crate::theme::DEFAULT.accent }
+    }
+}
+
+/// `<config dir>/reverse-toolkit/settings.json`, cross-platform.
+pub fn config_path() -> Option<PathBuf> {
+    let base = if cfg!(target_os = "windows") {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"))
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    };
+    base.map(|b| b.join("reverse-toolkit").join("settings.json"))
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        let mut s = Settings::default();
+        let Some(txt) = config_path().and_then(|p| std::fs::read_to_string(p).ok()) else { return s };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) else { return s };
+        if let Some(t) = v.get("theme").and_then(|x| x.as_u64()) {
+            s.theme = t as u8;
+        }
+        if let Some(a) = v.get("accent").and_then(|x| x.as_u64()) {
+            s.accent = a as u32;
+        }
+        s
+    }
+
+    /// Best-effort write; a failure (e.g. read-only home) is silently ignored.
+    pub fn save(&self) {
+        let Some(path) = config_path() else { return };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let v = serde_json::json!({ "theme": self.theme, "accent": self.accent });
+        let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_sane() {
+        let s = Settings::default();
+        assert_eq!(s.theme, crate::theme::DEFAULT_ID);
+        assert_eq!(s.accent, crate::theme::DEFAULT.accent);
+    }
+}
