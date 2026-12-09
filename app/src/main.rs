@@ -11,6 +11,7 @@ mod crypto;
 mod hashid;
 mod checksum;
 mod numbase;
+mod pem;
 mod uuid;
 mod oauth;
 mod jwt;
@@ -236,6 +237,7 @@ enum View {
     NumBase,
     Checksum,
     Uuid,
+    Pem,
     ThreatIntel,
     Coverage,
     Updates,
@@ -298,6 +300,8 @@ struct Toolkit {
     checksum_out: Option<Vec<String>>,
     uuid_input: String,
     uuid_out: Option<Vec<String>>,
+    pem_input: String,
+    pem_out: Option<Vec<String>>,
     func_sel: usize,
     ex_input: String,
     pending: Option<Tab>, // engine tab to open after the file picker returns
@@ -449,6 +453,8 @@ impl Toolkit {
             checksum_out: None,
             uuid_input: String::new(),
             uuid_out: None,
+            pem_input: String::new(),
+            pem_out: None,
             func_sel: 0,
             ex_input: String::new(),
             pending: None,
@@ -626,6 +632,7 @@ impl Toolkit {
             View::NumBase => Some(&mut self.numbase_input),
             View::Checksum => Some(&mut self.checksum_input),
             View::Uuid => Some(&mut self.uuid_input),
+            View::Pem => Some(&mut self.pem_input),
             View::Exploit => Some(&mut self.ex_input),
             View::Recon => Some(&mut self.recon_input),
             View::PortScan => Some(&mut self.scan_input),
@@ -660,6 +667,8 @@ impl Toolkit {
             "enter" if matches!(self.view, View::NumBase) => return self.run_numbase(cx),
             "enter" if matches!(self.view, View::Checksum) => return self.run_checksum(cx),
             "enter" if matches!(self.view, View::Uuid) => return self.run_uuid(cx),
+            "enter" if matches!(self.view, View::Pem) && ks.modifiers.shift => buf.push('\n'),
+            "enter" if matches!(self.view, View::Pem) => return self.run_pem(cx),
             "enter" if matches!(self.view, View::Clippy) && ks.modifiers.shift => buf.push('\n'),
             "enter" if matches!(self.view, View::Clippy) => return self.send_clippy(cx),
             "enter" if matches!(self.view, View::Recon) => return self.start_recon(cx),
@@ -669,7 +678,7 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Tls) => return self.start_tls(cx),
             "enter" if matches!(self.view, View::ThreatIntel) => return self.start_ti(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -716,6 +725,7 @@ impl Toolkit {
             ("Base converter", "nav-numbase"),
             ("Checksums (CRC/Adler/FNV)", "nav-checksum"),
             ("UUID / ULID decoder", "nav-uuid"),
+            ("Certificate decoder (PEM)", "nav-pem"),
             ("Threat intel (live)", "nav-ti"),
             ("Terminal (Arch / Kali)", "nav-term"),
             ("Clippy", "nav-clippy"),
@@ -739,6 +749,7 @@ impl Toolkit {
                 "nav-numbase" => this.go(View::NumBase, cx),
                 "nav-checksum" => this.go(View::Checksum, cx),
                 "nav-uuid" => this.go(View::Uuid, cx),
+                "nav-pem" => this.go(View::Pem, cx),
                 "nav-ti" => this.go(View::ThreatIntel, cx),
                 "nav-term" => {
                     this.term.open();
@@ -2877,6 +2888,33 @@ impl Toolkit {
         cx.notify();
     }
 
+    fn run_pem(&mut self, cx: &mut Context<Self>) {
+        let r = pem::decode(&self.pem_input);
+        self.pem_out = Some(if r.is_empty() { vec!["Paste a PEM certificate, then Enter.".into()] } else { r });
+        cx.notify();
+    }
+
+    fn render_pem(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("pem")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().flex_wrap().gap_2().child(self.back(cx)).child(button("run-pem", "Decode (Enter)").bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.run_pem(cx)))))
+            .child(div().text_lg().child("Certificate decoder (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child("Paste a PEM certificate and read its subject, issuer, validity, SANs, key and signature. Same decoder the TLS scanner uses. Offline."))
+            .child(heading("Paste the -----BEGIN CERTIFICATE----- block - Ctrl+V, Shift+Enter for a new line, Enter to decode"))
+            .child(mono_block(self.pem_input.split('\n').map(String::from).collect::<Vec<_>>()))
+            .when_some(self.pem_out.clone(), |d, lines| {
+                let body = lines.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("pem-clip", "Certificate", body, cx))).child(mono_block(lines))
+            })
+            .into_any_element()
+    }
+
     fn render_uuid(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("uuid")
@@ -3232,6 +3270,7 @@ impl Render for Toolkit {
             View::NumBase => self.render_numbase(cx),
             View::Checksum => self.render_checksum(cx),
             View::Uuid => self.render_uuid(cx),
+            View::Pem => self.render_pem(cx),
             View::Exploit => self.render_exploit(cx),
             View::Recon => self.render_recon(cx),
             View::ThreatIntel => self.render_ti(cx),
