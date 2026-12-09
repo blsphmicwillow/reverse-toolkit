@@ -9,6 +9,7 @@ mod catalog;
 mod crack;
 mod crypto;
 mod hashid;
+mod checksum;
 mod numbase;
 mod oauth;
 mod jwt;
@@ -232,6 +233,7 @@ enum View {
     Jwt,
     HashId,
     NumBase,
+    Checksum,
     ThreatIntel,
     Coverage,
     Updates,
@@ -290,6 +292,8 @@ struct Toolkit {
     hashid_out: Option<Vec<String>>,
     numbase_input: String,
     numbase_out: Option<Vec<String>>,
+    checksum_input: String,
+    checksum_out: Option<Vec<String>>,
     func_sel: usize,
     ex_input: String,
     pending: Option<Tab>, // engine tab to open after the file picker returns
@@ -437,6 +441,8 @@ impl Toolkit {
             hashid_out: None,
             numbase_input: String::new(),
             numbase_out: None,
+            checksum_input: String::new(),
+            checksum_out: None,
             func_sel: 0,
             ex_input: String::new(),
             pending: None,
@@ -612,6 +618,7 @@ impl Toolkit {
             View::Jwt => Some(&mut self.jwt_input),
             View::HashId => Some(&mut self.hashid_input),
             View::NumBase => Some(&mut self.numbase_input),
+            View::Checksum => Some(&mut self.checksum_input),
             View::Exploit => Some(&mut self.ex_input),
             View::Recon => Some(&mut self.recon_input),
             View::PortScan => Some(&mut self.scan_input),
@@ -644,6 +651,7 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Jwt) => return self.run_jwt(cx),
             "enter" if matches!(self.view, View::HashId) => return self.run_hashid(cx),
             "enter" if matches!(self.view, View::NumBase) => return self.run_numbase(cx),
+            "enter" if matches!(self.view, View::Checksum) => return self.run_checksum(cx),
             "enter" if matches!(self.view, View::Clippy) && ks.modifiers.shift => buf.push('\n'),
             "enter" if matches!(self.view, View::Clippy) => return self.send_clippy(cx),
             "enter" if matches!(self.view, View::Recon) => return self.start_recon(cx),
@@ -653,7 +661,7 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Tls) => return self.start_tls(cx),
             "enter" if matches!(self.view, View::ThreatIntel) => return self.start_ti(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -698,6 +706,7 @@ impl Toolkit {
             ("JWT inspector", "nav-jwt"),
             ("Hash identifier", "nav-hashid"),
             ("Base converter", "nav-numbase"),
+            ("Checksums (CRC/Adler/FNV)", "nav-checksum"),
             ("Threat intel (live)", "nav-ti"),
             ("Terminal (Arch / Kali)", "nav-term"),
             ("Clippy", "nav-clippy"),
@@ -719,6 +728,7 @@ impl Toolkit {
                 "nav-jwt" => this.go(View::Jwt, cx),
                 "nav-hashid" => this.go(View::HashId, cx),
                 "nav-numbase" => this.go(View::NumBase, cx),
+                "nav-checksum" => this.go(View::Checksum, cx),
                 "nav-ti" => this.go(View::ThreatIntel, cx),
                 "nav-term" => {
                     this.term.open();
@@ -2846,6 +2856,32 @@ impl Toolkit {
         cx.notify();
     }
 
+    fn run_checksum(&mut self, cx: &mut Context<Self>) {
+        self.checksum_out = Some(checksum::all(&self.checksum_input));
+        cx.notify();
+    }
+
+    fn render_checksum(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("checksum")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().flex_wrap().gap_2().child(self.back(cx)).child(button("run-checksum", "Checksum (Enter)").bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.run_checksum(cx)))))
+            .child(div().text_lg().child("Checksums (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child("CRC-32, CRC-32C, CRC-16/CCITT, Adler-32 and FNV-1a over the text you type. Integrity checks, not cryptographic hashes (those are in Crack hash and CyberChef)."))
+            .child(heading("Type or Ctrl+V the text, then Enter"))
+            .child(mono_block(vec![format!("{}|", self.checksum_input)]))
+            .when_some(self.checksum_out.clone(), |d, lines| {
+                let body = lines.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("checksum-clip", "Checksums", body, cx))).child(mono_block(lines))
+            })
+            .into_any_element()
+    }
+
     fn render_numbase(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("numbase")
@@ -3156,6 +3192,7 @@ impl Render for Toolkit {
             View::Jwt => self.render_jwt(cx),
             View::HashId => self.render_hashid(cx),
             View::NumBase => self.render_numbase(cx),
+            View::Checksum => self.render_checksum(cx),
             View::Exploit => self.render_exploit(cx),
             View::Recon => self.render_recon(cx),
             View::ThreatIntel => self.render_ti(cx),
