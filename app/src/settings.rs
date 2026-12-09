@@ -9,12 +9,14 @@ pub struct Settings {
     pub accent: u32, // crate::theme accent
     pub clippy_claude: bool, // Clippy answers through the Claude API instead of the local model
     pub clippy_sound: bool,  // play Clippy's sound effects
-    pub vlinux_limit_gb: u32, // disk limit for each emulated Linux system
+    pub vlinux_limit_gb: u32, // disk budget for each Linux system
+    pub clippy_claude_model: usize, // index into claude::MODELS
+    pub clippy_effort: usize,       // index into claude::EFFORTS
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: crate::theme::DEFAULT_ID, accent: crate::theme::DEFAULT.accent, clippy_claude: false, clippy_sound: true, vlinux_limit_gb: 8 }
+        Settings { theme: crate::theme::DEFAULT_ID, accent: crate::theme::DEFAULT.accent, clippy_claude: false, clippy_sound: true, vlinux_limit_gb: 8, clippy_claude_model: 0, clippy_effort: 1 }
     }
 }
 
@@ -47,6 +49,12 @@ impl Settings {
         if let Some(b) = v.get("clippy_sound").and_then(|x| x.as_bool()) {
             s.clippy_sound = b;
         }
+        if let Some(i) = v.get("clippy_claude_model").and_then(|x| x.as_u64()).filter(|i| (*i as usize) < crate::claude::MODELS.len()) {
+            s.clippy_claude_model = i as usize;
+        }
+        if let Some(i) = v.get("clippy_effort").and_then(|x| x.as_u64()).filter(|i| (*i as usize) < crate::claude::EFFORTS.len()) {
+            s.clippy_effort = i as usize;
+        }
         if let Some(g) = v.get("vlinux_limit_gb").and_then(|x| x.as_u64()).filter(|g| (1..=1_000_000).contains(g)) {
             s.vlinux_limit_gb = g as u32;
         }
@@ -59,7 +67,7 @@ impl Settings {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let v = serde_json::json!({ "theme": self.theme, "accent": self.accent, "clippy_claude": self.clippy_claude, "clippy_sound": self.clippy_sound, "vlinux_limit_gb": self.vlinux_limit_gb });
+        let v = serde_json::json!({ "theme": self.theme, "accent": self.accent, "clippy_claude": self.clippy_claude, "clippy_sound": self.clippy_sound, "vlinux_limit_gb": self.vlinux_limit_gb, "clippy_claude_model": self.clippy_claude_model, "clippy_effort": self.clippy_effort });
         let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
     }
 }

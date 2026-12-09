@@ -11,8 +11,18 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 pub const MODEL: &str = "claude-opus-5-5";
-/// Claude Opus 5.5 context window, in tokens.
+/// Context window of every model below, in tokens.
 pub const CONTEXT: u64 = 1_000_000;
+
+/// Models Clippy can use: (id, name, what it is for, server-side refusal fallback supported).
+pub const MODELS: &[(&str, &str, &str, bool)] = &[
+    ("claude-opus-5-5", "Opus 5.5", "best balance, the default", true),
+    ("claude-sonnet-5-5", "Sonnet 5.5", "faster and cheaper", true),
+    ("claude-haiku-5-5", "Haiku 5.5", "fastest and cheapest", false),
+    ("claude-fable-5-2", "Fable 5.2", "most capable, slowest and priciest", true),
+];
+/// output_config.effort levels: how hard the model thinks (thinking is always on).
+pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
@@ -64,7 +74,7 @@ pub fn forget_key() {
 /// Messages API request for a Clippy conversation (`history` is (is_user, text)).
 /// Consecutive turns of the same role are merged, and the list starts with a user turn,
 /// as the API requires.
-pub fn request(system: &str, history: &[(bool, String)]) -> Value {
+pub fn request(model: usize, effort: usize, system: &str, history: &[(bool, String)]) -> Value {
     let mut msgs: Vec<(bool, String)> = Vec::new();
     for (user, text) in history {
         match msgs.last_mut() {
@@ -79,15 +89,19 @@ pub fn request(system: &str, history: &[(bool, String)]) -> Value {
         msgs.remove(0);
     }
     let messages: Vec<Value> = msgs.iter().map(|(u, t)| json!({"role": if *u { "user" } else { "assistant" }, "content": t})).collect();
-    json!({
-        "model": MODEL,
-        "max_tokens": 16000,
+    let (id, _, _, fallback) = MODELS[model.min(MODELS.len() - 1)];
+    let mut r = json!({
+        "model": id,
+        "max_tokens": 64000,
         "stream": true,
-        "output_config": {"effort": "medium"},
-        "fallbacks": "default",
+        "output_config": {"effort": EFFORTS[effort.min(EFFORTS.len() - 1)]},
         "system": system,
         "messages": messages,
-    })
+    });
+    if fallback {
+        r["fallbacks"] = json!("default"); // Haiku 5.5 has no server-side fallback
+    }
+    r
 }
 
 #[derive(Default, Debug, PartialEq)]
@@ -125,9 +139,9 @@ impl Stream {
 
 /// Stream a reply into `live`. Blocking; run off the UI thread. Sets `live.used` to the
 /// tokens the conversation now occupies.
-pub fn reply_live(system: &str, history: &[(bool, String)], live: &Live) -> Result<String, String> {
+pub fn reply_live(model: usize, effort: usize, system: &str, history: &[(bool, String)], live: &Live) -> Result<String, String> {
     let (header, value) = credentials().ok_or("no Claude API key. Type /key followed by your key, or set ANTHROPIC_API_KEY.")?;
-    let body = request(system, history);
+    let body = request(model, effort, system, history);
     let mut resp = crate::net::Client::new(None)
         .run(|a| {
             a.post("https://api.anthropic.com/v1/messages")
@@ -187,13 +201,18 @@ mod tests {
     #[test]
     fn builds_a_valid_request() {
         let h = vec![(false, "hi, I'm Clippy".into()), (true, "a".into()), (true, "b".into()), (false, "c".into()), (true, "d".into())];
-        let r = request("sys", &h);
+        let r = request(0, 1, "sys", &h);
         let m = r["messages"].as_array().unwrap();
         assert_eq!(m.len(), 3, "leading assistant dropped, user turns merged");
         assert_eq!(m[0]["role"], "user");
         assert_eq!(m[0]["content"], "a\n\nb");
         assert_eq!(m[2]["content"], "d");
         assert_eq!(r["model"], MODEL);
+        assert_eq!(r["output_config"]["effort"], "medium");
+        assert_eq!(r["fallbacks"], "default");
+        let haiku = request(2, 4, "sys", &h);
+        assert_eq!((haiku["model"].as_str(), haiku["output_config"]["effort"].as_str()), (Some("claude-haiku-5-5"), Some("max")));
+        assert!(haiku.get("fallbacks").is_none(), "Haiku 5.5 rejects server-side fallbacks");
         assert_eq!(r["stream"], true);
         assert!(r.get("thinking").is_none() && r.get("temperature").is_none());
     }

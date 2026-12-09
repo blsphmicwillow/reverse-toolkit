@@ -157,34 +157,29 @@ engine per family of near-identical tools), each with tests and a commit.
   rustls server in the tests. Not ported: full per-cipher enumeration, and
   vulnerability probes such as Heartbleed and ROBOT.
 
-## Built-in terminal: emulated Arch and Kali systems
+## Built-in terminal: real Arch Linux and Kali Linux
 
-`vlinux.rs` is a small Linux system written in Rust, so it behaves the same on Windows,
-macOS and Linux and never touches the host's files. Each distro is its own machine:
-its own filesystem (FHS layout, /etc/os-release, passwd, group, shadow, motd, hosts,
-/proc/version, a home directory with a shell rc file), users (kali / your name, root via
-`sudo` or `sudo su`, root-only files and directories, Unix permission bits) and
-packages. The shell supports quoting, `$VARS` / `${VAR}` / `$?`, `~`, globs, aliases from
-the rc file, pipes, redirects (`>` `>>` `<` `2>` `2>>` `2>&1` `&>`) and `;` `&&` `||`.
-About 80 commands: coreutils (ls, cat, cp, mv, rm, find, grep with regex, sed s///,
-sort, uniq, cut, tr, wc, head, tail, tee, chmod, chown, stat, file, base64, xxd, md5sum
-and sha*sum, tree, du, df...), system info, real HTTP via curl and wget, and neofetch.
+Not an imitation any more. `vlinux.rs` installs the official root filesystems (Arch's
+bootstrap tarball from geo.mirror.pkgbuild.com, Kali's NetHunter rootfs from
+kali.download), unpacked natively in Rust (tar + zstd / xz), and runs them:
 
-Packages: Arch has pacman (-S, -Ss, -R, -Q, -Syu) and Kali has apt / apt-get / dpkg,
-both over the BlackArch catalogue plus base packages, with root checks and each distro's
-own error messages. Tools with a native engine really run once installed: nmap /
-rustscan / naabu, whatweb / wafw00f / webtech / wig, sslscan / testssl.sh / sslyze,
-gobuster / dirb / ffuf / feroxbuster / dirsearch / dirble, whois / dnsrecon / dnsenum.
-Kali ships with them and with /usr/share/wordlists; on Arch you install them. Other
-catalogue packages install but say they have no engine yet.
+- Linux host: a rootless container the app makes itself (`reverse-toolkit --rt-linux`):
+  new user, mount, PID and UTS namespaces, fresh /proc, the host's /dev and /sys, chroot.
+  You are root inside; the host is untouched outside `<config>/vlinux/<distro>/`. First
+  boot runs the real `pacman-key` / `pacman -Syu` (Arch) or `apt-get update` (Kali) and
+  installs fastfetch (both), vim / nano (Arch) and nmap, whatweb, sslscan, gobuster, dirb,
+  wfuzz, sqlmap (Kali). Everything else is the distro's own package manager.
+  Limit: only your own user id is mapped (no /etc/subuid range), so programs that switch
+  to another user fail; pacman's DownloadUser and apt's sandbox user are turned off.
+- Windows host: WSL's own `archlinux` and `kali-linux` distributions (`wsl --install -d`).
+- macOS: not possible without a VM (no Linux kernel); the view says so.
 
-Storage: an index file plus one blob per file under `<config>/vlinux/<distro>/`, written
-only when something changes. The toolbar shows the space each system uses, the size
-limit (-/+ from 1 GB to 2 TB, or `disk-limit <GB>` for any value; remembered in
-settings), and an Erase data button (click twice) that deletes the system and boots a
-fresh one. Writes past the limit fail with "No space left on device". Commands run on a
-background thread; Ctrl+C stops them. Limits: line based, so vim, nano, less, htop and
-programs that wait for typed input do not work; no ping (raw sockets).
+`terminal.rs` is a real terminal: a PTY (ConPTY on Windows) with an xterm screen
+(`vt100`), so vim, htop, less, colours and the cursor work. Every key goes to the shell
+(Esc included; Ctrl+Shift+V / C paste and copy the screen); the wheel scrolls 5000 lines
+back. The toolbar shows disk use against a budget you set (-/+, remembered) and Erase
+(click twice) deletes a system. `reverse-toolkit --rt-linux-install arch|kali` sets one up
+without the window.
 
 ## Clippy: Claude connector, context, environment, knowledge, models, sounds
 
@@ -209,3 +204,14 @@ programs that wait for typed input do not work; no ping (raw sockets).
   silent, as in the original. Sound on/off is remembered.
 - Windows: Space now types in every input (GPUI on Windows reports it as a named key with no
   character).
+
+## Clippy: model picker, local speed, CPU meter, PipeWire
+
+Click the model name in the chat box: Llama 1B / 3B / 8B (select, or download), your own
+.gguf, or Claude Opus 5.5 / Sonnet 5.5 / Haiku 5.5 / Fable 5.2 with an effort level (low to
+max) and the API key state. The local model now loads once and stays in memory (it was
+reloaded from disk on every message, which made the 8B look stuck), and the reply shows
+what it is doing (loading, reading N tokens, writing) and a CPU meter. On Linux, Clippy's
+sounds play through PipeWire natively (cpal's PipeWire host, ALSA when PipeWire is not
+running); the Linux build moved to Ubuntu 24.04 for libpipewire 0.3.53+.
+

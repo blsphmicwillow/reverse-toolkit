@@ -1,0 +1,5 @@
+# Clippy's local Llama runs on candle, whose quantized kernels use AVX2/FMA only when they
+# are enabled at compile time; without them a reply is several times slower. x86-64-v3 is
+# any x86 CPU from about 2013 on (Intel Haswell, AMD Excavator / Zen).
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "target-cpu=x86-64-v3"]

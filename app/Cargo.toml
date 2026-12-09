@@ -28,6 +28,14 @@ image = { version = "0.25", default-features = false, features = ["gif", "png"] 
 candle-core = "0.9"
 candle-transformers = "0.9"
 tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
+sysinfo = "0.31" # CPU meter while Clippy's local model works (already in the tree)
+# Terminal: real Arch / Kali on a PTY (ConPTY on Windows) with an xterm screen, and
+# pure-Rust unpacking of the official root filesystems (tar.zst, tar.xz)
+portable-pty = "0.9.0"
+vt100 = "0.18.1"
+tar = "0.4.46"
+ruzstd = "0.9.1"
+lzma-rs = "0.3.0"
 
 [profile.release]
 strip = true
@@ -37,5 +45,10 @@ lto = "thin"
 xattr = { path = "patches/xattr" }
 
 # Compile Metal shaders at runtime so macOS builds don't need the Xcode Metal toolchain.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2" # namespaces, mounts and chroot for the rootless container
+# Clippy's sounds go to PipeWire natively when it runs (ALSA otherwise): cpal picks it first
+cpal = { version = "0.18", features = ["pipewire"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }

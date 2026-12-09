@@ -1,481 +1,370 @@
-//! The built-in terminal: a view onto an emulated Arch or Kali Linux system (`vlinux`).
-//! It keeps the scrollback and history, draws the distro's prompt, and runs each command
-//! line on a background thread against the selected system, so long commands (a port scan,
-//! `sleep`, a download) never freeze the window and Ctrl+C can stop them.
+//! The built-in terminal: a real pseudo-terminal running the real Arch or Kali system
+//! (`vlinux`), with a VT100/xterm screen (`vt100`), so full-screen programs (vim, htop,
+//! less, fastfetch's colours) work. Setup output is written to the same screen.
 
-use std::path::Path;
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub use crate::vlinux::Distro;
-use crate::vlinux::Machine;
 
-/// What a span of text is, so the view can colour it per distro.
+const SCROLLBACK: usize = 5000;
+
+fn nz(n: u16) -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::new(n.max(1)).expect("at least 1")
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tone {
-    Text,
-    Err,
-    Frame, // Kali's box lines, Arch's brackets
-    User,
-    Path,
-    Sigil, // $ or #
-    Dim,
+pub enum State {
+    Unsupported,
+    NotInstalled,
+    Installing,
+    Running,
+    Exited,
 }
 
-pub type Line = Vec<(String, Tone)>;
-
-const MAX_LINES: usize = 5000;
-
-/// Split a command line into words: whitespace separated, with '...' and "..." quoting.
-#[cfg(test)]
-pub fn split_words(s: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut cur = String::new();
-    let mut quote: Option<char> = None;
-    let mut any = false;
-    for c in s.chars() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), c) => cur.push(c),
-            (None, '\'' | '"') => {
-                quote = Some(c);
-                any = true;
-            }
-            (None, c) if c.is_whitespace() => {
-                if any || !cur.is_empty() {
-                    words.push(std::mem::take(&mut cur));
-                }
-                any = false;
-            }
-            (None, c) => cur.push(c),
-        }
-    }
-    if any || !cur.is_empty() {
-        words.push(cur);
-    }
-    words
+struct Session {
+    writer: Box<dyn Write + Send>,
+    master: Box<dyn portable_pty::MasterPty + Send>,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    alive: Arc<AtomicBool>,
 }
 
-/// First argument that is not a flag and not the value of a flag listed in `valued`.
-fn positional<'a>(args: &'a [String], valued: &[&str]) -> Option<&'a str> {
-    let mut skip = false;
-    for a in args {
-        if skip {
-            skip = false;
-            continue;
-        }
-        if a.starts_with('-') {
-            skip = valued.contains(&a.as_str());
-            continue;
-        }
-        return Some(a);
-    }
-    None
-}
-
-fn flag<'a>(args: &'a [String], names: &[&str]) -> Option<&'a str> {
-    args.iter().position(|a| names.contains(&a.as_str())).and_then(|i| args.get(i + 1)).map(String::as_str)
-}
-
-/// Kali tool name -> native engine call, with the tool's usual arguments translated.
-/// None when the name is not one of ours. Wordlist paths are host paths (the emulator
-/// copies emulated files out first).
-pub fn native_tool(cmd: &str, args: &[String], cwd: &Path) -> Option<Result<Vec<String>, String>> {
-    let need = |what: &str| Err(format!("usage: {cmd} {what}"));
-    Some(match cmd {
-        "nmap" | "rustscan" | "naabu" => {
-            let ports = flag(args, &["-p", "--ports", "-r"]).unwrap_or("");
-            match positional(args, &["-p", "--ports", "-r", "-a", "--addresses", "-oN", "-oX", "-oG", "-iL", "--top-ports"]).or(flag(args, &["-a", "--addresses"])) {
-                Some(host) => Ok(crate::portscan::run(&format!("{host} {ports}")).lines),
-                None => need("[-p PORTS] HOST"),
-            }
-        }
-        "whatweb" | "wafw00f" | "webtech" | "wig" => match positional(args, &["-a", "--aggression", "-o", "--output"]) {
-            Some(u) => Ok(crate::fingerprint::run(u).lines),
-            None => need("URL"),
-        },
-        "sslscan" | "testssl" | "testssl.sh" | "sslyze" | "tlssled" => match positional(args, &["--connect", "-p"]) {
-            Some(t) => Ok(crate::tlsinspect::run(t).lines),
-            None => need("HOST[:PORT]"),
-        },
-        "gobuster" | "dirb" | "ffuf" | "feroxbuster" | "dirsearch" | "dirble" => {
-            let url = flag(args, &["-u", "--url"]).or_else(|| positional(args, &["-w", "--wordlist", "-x", "-e", "-t", "-o", "dir", "-mc", "-fc"]).filter(|a| *a != "dir"));
-            let Some(url) = url else { return Some(need("-u URL [-w WORDLIST]")) };
-            let base = url.replace("FUZZ", "");
-            let mut words = Vec::new();
-            if let Some(w) = flag(args, &["-w", "--wordlist"]).or_else(|| if cmd == "dirb" { positional(&args[1..], &[]) } else { None }) {
-                match std::fs::read_to_string(cwd.join(w)) {
-                    Ok(s) => words = s.lines().map(str::to_string).collect(),
-                    Err(e) => return Some(Err(format!("{cmd}: cannot read wordlist {w}: {e}"))),
-                }
-            }
-            Ok(crate::webdisco::run(&base, &words).lines)
-        }
-        "whois" | "dnsrecon" | "dnsenum" | "recon" => match positional(args, &["-d", "-t"]).or(flag(args, &["-d"])) {
-            Some(t) => Ok(crate::recon::lookup(t).lines),
-            None => need("DOMAIN"),
-        },
-        _ => return None,
-    })
-}
-
-struct Job {
-    out: Arc<Mutex<Vec<Line>>>,
-    done: Arc<AtomicBool>,
+struct Setup {
     stop: Arc<AtomicBool>,
+    result: Arc<Mutex<Option<Result<(), String>>>>,
 }
 
 pub struct Term {
     pub distro: Distro,
-    pub lines: Vec<Line>,
-    pub input: String,
-    history: Vec<String>,
-    hist_pos: Option<usize>,
-    job: Option<Job>,
-    host_user: String,
-    limit: u64,
-    machines: [Option<Arc<Mutex<Machine>>>; 2],
-    // prompt state from the last finished command (the machine is busy while one runs)
-    user: String,
-    cwd: String,
-}
-
-fn idx(d: Distro) -> usize {
-    match d {
-        Distro::Arch => 0,
-        Distro::Kali => 1,
-    }
+    pub parser: Arc<Mutex<vt100::Parser>>,
+    dirty: Arc<AtomicBool>,
+    session: Option<Session>,
+    setup: Option<Setup>,
+    size: (u16, u16), // rows, cols
+    installed: bool,
+    opened: bool,
 }
 
 impl Term {
-    pub fn new(distro: Distro, limit: u64) -> Self {
-        let host_user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "user".into());
-        let mut t = Term { distro, lines: Vec::new(), input: String::new(), history: Vec::new(), hist_pos: None, job: None, host_user, limit, machines: [None, None], user: String::new(), cwd: String::new() };
-        t.banner();
-        t
+    pub fn new(distro: Distro) -> Self {
+        Term { distro, parser: Arc::new(Mutex::new(vt100::Parser::new(nz(30), nz(100), SCROLLBACK))), dirty: Arc::new(AtomicBool::new(true)), session: None, setup: None, size: (30, 100), installed: false, opened: false }
     }
 
-    /// The selected system, booted (loaded or created) on first use.
-    fn machine(&mut self) -> Arc<Mutex<Machine>> {
-        let i = idx(self.distro);
-        if self.machines[i].is_none() {
-            let m = Machine::new(self.distro, &self.host_user, self.limit);
-            self.user = m.user().to_string();
-            self.cwd = m.cwd_display();
-            self.machines[i] = Some(Arc::new(Mutex::new(m)));
-        }
-        self.machines[i].clone().expect("booted above")
-    }
-
-    fn refresh_prompt(&mut self) {
-        let m = self.machine();
-        let state = m.try_lock().ok().map(|g| (g.user().to_string(), g.cwd_display()));
-        if let Some((user, cwd)) = state {
-            self.user = user;
-            self.cwd = cwd;
+    /// The first time the view opens: start the shell (nothing runs before that).
+    pub fn open(&mut self) {
+        if !self.opened {
+            self.opened = true;
+            self.boot();
         }
     }
 
-    /// The prompt as lines; the last one is where the input goes.
-    pub fn prompt(&self) -> Vec<Line> {
-        let sigil = if self.user == "root" { "#" } else { "$" };
-        match self.distro {
-            // Arch's default bash PS1: [\u@\h \W]\$
-            Distro::Arch => {
-                let base = if self.cwd == "~" || self.cwd == "/" { self.cwd.clone() } else { self.cwd.rsplit('/').next().unwrap_or("").to_string() };
-                vec![vec![
-                    ("[".into(), Tone::Frame),
-                    (format!("{}@{}", self.user, self.distro.host()), Tone::User),
-                    (" ".into(), Tone::Text),
-                    (base, Tone::Path),
-                    ("]".into(), Tone::Frame),
-                    (format!("{sigil} "), Tone::Sigil),
-                ]]
+    pub fn state(&self) -> State {
+        if crate::vlinux::unsupported().is_some() {
+            State::Unsupported
+        } else if self.setup.is_some() {
+            State::Installing
+        } else if self.session.as_ref().is_some_and(|s| s.alive.load(Ordering::Relaxed)) {
+            State::Running
+        } else if self.session.is_some() {
+            State::Exited
+        } else if self.installed {
+            State::Exited
+        } else {
+            State::NotInstalled
+        }
+    }
+
+    fn say(&self, s: &str) {
+        if let Ok(mut p) = self.parser.lock() {
+            p.process(s.replace('\n', "\r\n").as_bytes());
+            p.process(b"\r\n");
+        }
+        self.dirty.store(true, Ordering::Relaxed);
+    }
+
+    /// Fresh screen; start the shell if the system is installed.
+    fn boot(&mut self) {
+        self.kill();
+        self.parser = Arc::new(Mutex::new(vt100::Parser::new(nz(self.size.0), nz(self.size.1), SCROLLBACK)));
+        self.installed = crate::vlinux::unsupported().is_none() && crate::vlinux::installed(self.distro);
+        if self.installed {
+            self.start();
+        }
+        self.dirty.store(true, Ordering::Relaxed);
+    }
+
+    /// Open a login shell in the system on a new PTY.
+    pub fn start(&mut self) {
+        self.kill();
+        let pty = portable_pty::native_pty_system();
+        let pair = match pty.openpty(portable_pty::PtySize { rows: self.size.0, cols: self.size.1, pixel_width: 0, pixel_height: 0 }) {
+            Ok(p) => p,
+            Err(e) => return self.say(&format!("Could not open a terminal: {e}")),
+        };
+        let child = match pair.slave.spawn_command(crate::vlinux::shell(self.distro)) {
+            Ok(c) => c,
+            Err(e) => return self.say(&format!("Could not start {}: {e}", self.distro.name())),
+        };
+        drop(pair.slave);
+        let (Ok(mut reader), Ok(writer)) = (pair.master.try_clone_reader(), pair.master.take_writer()) else {
+            return self.say("Could not attach to the terminal.");
+        };
+        let alive = Arc::new(AtomicBool::new(true));
+        let (parser, dirty, a) = (self.parser.clone(), self.dirty.clone(), alive.clone());
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 16384];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                if let Ok(mut p) = parser.lock() {
+                    p.process(&buf[..n]);
+                }
+                dirty.store(true, Ordering::Relaxed);
             }
-            // Kali's default zsh two-line prompt
-            Distro::Kali => vec![
-                vec![
-                    ("┌──(".into(), Tone::Frame),
-                    (format!("{}㉿{}", self.user, self.distro.host()), Tone::User),
-                    (")-[".into(), Tone::Frame),
-                    (self.cwd.clone(), Tone::Path),
-                    ("]".into(), Tone::Frame),
-                ],
-                vec![("└─".into(), Tone::Frame), (format!("{sigil} "), Tone::Sigil)],
-            ],
+            a.store(false, Ordering::Relaxed);
+            dirty.store(true, Ordering::Relaxed);
+        });
+        self.session = Some(Session { writer, master: pair.master, child, alive });
+    }
+
+    fn kill(&mut self) {
+        if let Some(mut s) = self.session.take() {
+            let _ = s.child.kill();
         }
     }
 
-    pub fn cwd_display(&self) -> String {
-        self.cwd.clone()
-    }
-
-    fn push(&mut self, l: Line) {
-        // a form feed from `clear` wipes the screen
-        if l.first().is_some_and(|s| s.0 == "\u{c}") {
-            self.lines.clear();
+    /// Download and set up the selected system, showing progress on the screen.
+    pub fn install(&mut self) {
+        if self.setup.is_some() {
             return;
         }
-        self.lines.push(l);
-        if self.lines.len() > MAX_LINES {
-            self.lines.drain(..self.lines.len() - MAX_LINES);
+        let stop = Arc::new(AtomicBool::new(false));
+        let result = Arc::new(Mutex::new(None));
+        let (parser, dirty, d, s, r) = (self.parser.clone(), self.dirty.clone(), self.distro, stop.clone(), result.clone());
+        std::thread::spawn(move || {
+            let mut log = |l: String| {
+                if let Ok(mut p) = parser.lock() {
+                    p.process(l.replace('\n', "\r\n").as_bytes());
+                    p.process(b"\r\n");
+                }
+                dirty.store(true, Ordering::Relaxed);
+            };
+            let out = crate::vlinux::install(d, &mut log, &s);
+            if let Err(e) = &out {
+                log(format!("\x1b[31mSetup failed: {e}\x1b[0m"));
+            }
+            if let Ok(mut r) = r.lock() {
+                *r = Some(out);
+            }
+            dirty.store(true, Ordering::Relaxed);
+        });
+        self.setup = Some(Setup { stop, result });
+    }
+
+    pub fn cancel_install(&mut self) {
+        if let Some(s) = &self.setup {
+            s.stop.store(true, Ordering::Relaxed);
         }
     }
 
-    fn say(&mut self, s: &str, t: Tone) {
-        for l in s.lines() {
-            self.push(vec![(l.to_string(), t)]);
+    /// True when the screen changed since the last call. Finishes setup when it is done.
+    pub fn poll(&mut self) -> bool {
+        let done = self.setup.as_ref().and_then(|s| s.result.lock().ok().and_then(|mut r| r.take()));
+        if let Some(r) = done {
+            self.setup = None;
+            if r.is_ok() {
+                self.installed = true;
+                self.start();
+            }
         }
-    }
-
-    fn banner(&mut self) {
-        let m = self.machine();
-        let motd = m.lock().ok().and_then(|m| m.read("/etc/motd").ok()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-        self.refresh_prompt();
-        self.say(&motd, Tone::Dim);
-        self.say("Emulated system with its own files, users and packages. Type 'help' for commands.", Tone::Dim);
-        self.push(Vec::new());
+        self.dirty.swap(false, Ordering::Relaxed)
     }
 
     pub fn set_distro(&mut self, d: Distro) {
-        if self.distro != d && self.job.is_none() {
+        if self.distro != d && self.setup.is_none() {
             self.distro = d;
-            self.lines.clear();
-            self.banner();
+            self.opened = true;
+            self.boot();
         }
     }
 
-    pub fn set_limit(&mut self, bytes: u64) {
-        self.limit = bytes;
-        for m in self.machines.iter().flatten() {
-            if let Ok(mut m) = m.try_lock() {
-                m.limit = bytes;
-            }
-        }
-    }
-
-    /// Delete a system's saved disk and boot a fresh one. Refused while a command runs.
+    /// Delete the system's files. Refused during setup.
     pub fn erase(&mut self, d: Distro) -> Result<(), String> {
-        if self.job.is_some() {
-            return Err("Stop the running command first.".into());
+        if self.setup.is_some() {
+            return Err("Cancel the setup first.".into());
         }
-        self.machines[idx(d)] = None;
-        crate::vlinux::erase(d);
         if d == self.distro {
-            self.lines.clear();
-            self.banner();
+            self.kill();
+        }
+        crate::vlinux::erase(d)?;
+        if d == self.distro {
+            self.boot();
         }
         Ok(())
     }
 
-    pub fn running(&self) -> bool {
-        self.job.is_some()
+    pub fn send(&mut self, bytes: &[u8]) {
+        if let Some(s) = &mut self.session {
+            let _ = s.writer.write_all(bytes);
+            let _ = s.writer.flush();
+        }
+        if let Ok(mut p) = self.parser.lock() {
+            p.screen_mut().set_scrollback(0); // typing jumps back to the live screen
+        }
     }
 
-    pub fn history_prev(&mut self) {
-        if self.history.is_empty() {
+    pub fn scroll(&mut self, lines: i32) {
+        if let Ok(mut p) = self.parser.lock() {
+            let cur = p.screen().scrollback() as i32;
+            p.screen_mut().set_scrollback((cur + lines).max(0) as usize);
+        }
+        self.dirty.store(true, Ordering::Relaxed);
+    }
+
+    pub fn resize(&mut self, rows: u16, cols: u16) {
+        let (rows, cols) = (rows.max(4), cols.max(20));
+        if (rows, cols) == self.size {
             return;
         }
-        let i = self.hist_pos.map_or(self.history.len() - 1, |i| i.saturating_sub(1));
-        self.hist_pos = Some(i);
-        self.input = self.history[i].clone();
+        self.size = (rows, cols);
+        if let Ok(mut p) = self.parser.lock() {
+            p.screen_mut().set_size(nz(rows), nz(cols));
+        }
+        if let Some(s) = &self.session {
+            let _ = s.master.resize(portable_pty::PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
+        }
+        self.dirty.store(true, Ordering::Relaxed);
     }
 
-    pub fn history_next(&mut self) {
-        match self.hist_pos {
-            Some(i) if i + 1 < self.history.len() => {
-                self.hist_pos = Some(i + 1);
-                self.input = self.history[i + 1].clone();
-            }
-            _ => {
-                self.hist_pos = None;
-                self.input.clear();
-            }
-        }
+    /// The visible screen as text (for Clippy).
+    pub fn text(&self) -> String {
+        self.parser.lock().map(|p| p.screen().contents()).unwrap_or_default()
     }
 
-    /// Ctrl+C: stop the running command (later output is dropped), or drop the typed line.
-    pub fn interrupt(&mut self) {
-        if let Some(job) = self.job.take() {
-            job.stop.store(true, Ordering::SeqCst);
-            let pending: Vec<Line> = job.out.lock().map(|mut o| std::mem::take(&mut *o)).unwrap_or_default();
-            for l in pending {
-                self.push(l);
-            }
-            self.push(vec![("^C".into(), Tone::Dim)]);
-        } else {
-            let mut echo = self.prompt().pop().unwrap_or_default();
-            echo.push((format!("{}^C", self.input), Tone::Text));
-            self.push_prompt_echo(echo);
-            self.input.clear();
-        }
+    pub fn app_cursor(&self) -> bool {
+        self.parser.lock().map(|p| p.screen().application_cursor()).unwrap_or(false)
     }
+}
 
-    fn push_prompt_echo(&mut self, last: Line) {
-        let mut p = self.prompt();
-        p.pop();
-        for l in p {
-            self.push(l);
-        }
-        self.push(last);
+impl Drop for Term {
+    fn drop(&mut self) {
+        self.kill();
     }
+}
 
-    /// Move output from the running command into the scrollback. True while it runs.
-    pub fn poll(&mut self) -> bool {
-        let Some(job) = &self.job else { return false };
-        let done = job.done.load(Ordering::SeqCst);
-        let out: Vec<Line> = job.out.lock().map(|mut o| std::mem::take(&mut *o)).unwrap_or_default();
-        for l in out {
-            self.push(l);
+/// Bytes a key press sends to the program, xterm style. `typed` is the text the key
+/// produces, if any.
+pub fn key_bytes(key: &str, ctrl: bool, alt: bool, shift: bool, typed: Option<&str>, app_cursor: bool) -> Option<Vec<u8>> {
+    let csi = |s: &str| format!("\x1b[{s}").into_bytes();
+    let arrow = |c: char| if app_cursor { format!("\x1bO{c}").into_bytes() } else { format!("\x1b[{c}").into_bytes() };
+    let mut out = match key {
+        "enter" => b"\r".to_vec(),
+        "backspace" => if ctrl { b"\x08".to_vec() } else { b"\x7f".to_vec() },
+        "tab" if shift => csi("Z"),
+        "tab" => b"\t".to_vec(),
+        "escape" => b"\x1b".to_vec(),
+        "up" => arrow('A'),
+        "down" => arrow('B'),
+        "right" => arrow('C'),
+        "left" => arrow('D'),
+        "home" => arrow('H'),
+        "end" => arrow('F'),
+        "pageup" => csi("5~"),
+        "pagedown" => csi("6~"),
+        "delete" => csi("3~"),
+        "insert" => csi("2~"),
+        "f1" => b"\x1bOP".to_vec(),
+        "f2" => b"\x1bOQ".to_vec(),
+        "f3" => b"\x1bOR".to_vec(),
+        "f4" => b"\x1bOS".to_vec(),
+        "f5" => csi("15~"),
+        "f6" => csi("17~"),
+        "f7" => csi("18~"),
+        "f8" => csi("19~"),
+        "f9" => csi("20~"),
+        "f10" => csi("21~"),
+        "f11" => csi("23~"),
+        "f12" => csi("24~"),
+        "space" if ctrl => vec![0],
+        k if ctrl && k.len() == 1 => {
+            let c = k.as_bytes()[0].to_ascii_lowercase();
+            match c {
+                b'a'..=b'z' => vec![c - b'a' + 1],
+                b'[' => vec![0x1b],
+                b'\\' => vec![0x1c],
+                b']' => vec![0x1d],
+                b'/' | b'_' | b'-' => vec![0x1f],
+                b'@' | b'2' => vec![0],
+                _ => return None,
+            }
         }
-        if done {
-            self.job = None;
-            self.refresh_prompt();
-        }
-        !done
+        "space" => b" ".to_vec(),
+        _ => typed?.as_bytes().to_vec(),
+    };
+    if alt {
+        out.insert(0, 0x1b);
     }
+    Some(out)
+}
 
-    /// Enter: echo the prompt and line, then run it. True when a background job started.
-    pub fn submit(&mut self) -> bool {
-        if self.job.is_some() {
-            return false;
+/// xterm's 256-colour palette as 0xRRGGBB.
+pub fn palette(i: u8) -> u32 {
+    const BASE: [u32; 16] = [0x1d1f21, 0xcc342b, 0x198844, 0xc5a332, 0x3971ed, 0xa36ac7, 0x3971ed, 0xc5c8c6, 0x666666, 0xf96a38, 0x41d07f, 0xfba922, 0x5c9dff, 0xd28ef6, 0x3bc8e0, 0xffffff];
+    match i {
+        0..=15 => BASE[i as usize],
+        16..=231 => {
+            let n = i - 16;
+            let v = |x: u8| if x == 0 { 0 } else { 55 + 40 * x as u32 };
+            (v(n / 36) << 16) | (v(n / 6 % 6) << 8) | v(n % 6)
         }
-        let line = std::mem::take(&mut self.input);
-        let mut echo = self.prompt().pop().unwrap_or_default();
-        echo.push((line.clone(), Tone::Text));
-        self.push_prompt_echo(echo);
-        self.hist_pos = None;
-        let trimmed = line.trim().to_string();
-        if trimmed.is_empty() {
-            return false;
+        _ => {
+            let g = 8 + 10 * (i as u32 - 232);
+            (g << 16) | (g << 8) | g
         }
-        if self.history.last() != Some(&trimmed) {
-            self.history.push(trimmed.clone());
-        }
-        // handled by the terminal itself
-        match trimmed.as_str() {
-            "history" => {
-                let h: Vec<String> = self.history.iter().enumerate().map(|(i, c)| format!("{:>5}  {c}", i + 1)).collect();
-                h.into_iter().for_each(|l| self.push(vec![(l, Tone::Text)]));
-                return false;
-            }
-            "arch" => {
-                self.set_distro(Distro::Arch);
-                return false;
-            }
-            "kali" => {
-                self.set_distro(Distro::Kali);
-                return false;
-            }
-            _ => {}
-        }
-        let machine = self.machine();
-        let out = Arc::new(Mutex::new(Vec::new()));
-        let done = Arc::new(AtomicBool::new(false));
-        let stop = Arc::new(AtomicBool::new(false));
-        let (o, d, s) = (out.clone(), done.clone(), stop.clone());
-        std::thread::spawn(move || {
-            if let Ok(mut m) = machine.lock() {
-                m.run_line(
-                    &trimmed,
-                    &mut |l| {
-                        if !s.load(Ordering::Relaxed) {
-                            if let Ok(mut o) = o.lock() {
-                                o.push(l);
-                            }
-                        }
-                    },
-                    &s,
-                );
-            }
-            d.store(true, Ordering::SeqCst);
-        });
-        self.job = Some(Job { out, done, stop });
-        true
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
-
-    fn text(l: &Line) -> String {
-        l.iter().map(|s| s.0.as_str()).collect()
-    }
 
     #[test]
-    fn prompts_look_like_arch_and_kali() {
-        let mut t = Term { distro: Distro::Arch, lines: Vec::new(), input: String::new(), history: Vec::new(), hist_pos: None, job: None, host_user: "x".into(), limit: 0, machines: [None, None], user: "willow".into(), cwd: "~".into() };
-        assert_eq!(t.prompt().len(), 1);
-        assert_eq!(text(&t.prompt()[0]), "[willow@archlinux ~]$ ");
-        t.distro = Distro::Kali;
-        t.cwd = "/etc".into();
-        let p = t.prompt();
-        assert_eq!(p.len(), 2);
-        assert_eq!(text(&p[0]), "┌──(willow㉿kali)-[/etc]");
-        assert_eq!(text(&p[1]), "└─$ ");
-        t.user = "root".into();
-        assert_eq!(text(&t.prompt()[1]), "└─# ");
+    fn keys_map_like_xterm() {
+        assert_eq!(key_bytes("c", true, false, false, Some("c"), false), Some(vec![3]));
+        assert_eq!(key_bytes("up", false, false, false, None, false), Some(b"\x1b[A".to_vec()));
+        assert_eq!(key_bytes("up", false, false, false, None, true), Some(b"\x1bOA".to_vec()));
+        assert_eq!(key_bytes("space", false, false, false, None, false), Some(b" ".to_vec()), "Windows sends no key_char for space");
+        assert_eq!(key_bytes("x", false, true, false, Some("x"), false), Some(b"\x1bx".to_vec()));
+        assert_eq!(key_bytes("enter", false, false, false, None, false), Some(b"\r".to_vec()));
+        assert_eq!(key_bytes("shift", false, false, true, None, false), None);
+        assert_eq!(palette(196), 0xff0000);
+        assert_eq!(palette(232), 0x080808);
     }
 
-    #[test]
-    fn splits_quotes() {
-        assert_eq!(split_words(r#"echo "a b" 'c'  d ''"#), vec!["echo", "a b", "c", "d", ""]);
-    }
-
-    #[test]
-    fn translates_kali_tool_arguments() {
-        let a = |s: &str| split_words(s);
-        assert_eq!(positional(&a("-sV -p 22,80 10.0.0.1"), &["-p"]), Some("10.0.0.1"));
-        assert_eq!(flag(&a("-sV -p 22,80 10.0.0.1"), &["-p"]), Some("22,80"));
-        assert!(native_tool("ls", &[], Path::new("/")).is_none());
-        assert_eq!(native_tool("nmap", &[], Path::new("/")).unwrap().unwrap_err(), "usage: nmap [-p PORTS] HOST");
-        let r = native_tool("gobuster", &a("dir -u http://127.0.0.1:9 -w nope.txt"), Path::new("/nonexistent")).unwrap();
-        assert!(r.unwrap_err().contains("cannot read wordlist nope.txt"));
-    }
-
-    /// The real UI path: background job, streaming, Ctrl+C, clear, erase. Uses a throwaway
-    /// config directory so it never touches the user's saved systems.
+    /// Runs a real shell on a PTY and reads its output off the emulated screen.
     #[cfg(unix)]
     #[test]
-    fn runs_jobs_interrupts_and_erases() {
-        let cfg = std::env::temp_dir().join(format!("rt-term-cfg-{}", std::process::id()));
-        // SAFETY: only this test reads XDG_CONFIG_HOME for the vlinux paths it creates
-        unsafe { std::env::set_var("XDG_CONFIG_HOME", &cfg) };
-        let mut t = Term::new(Distro::Arch, 1 << 30);
-        let wait = |t: &mut Term| {
-            let start = Instant::now();
-            while t.poll() {
-                assert!(start.elapsed() < Duration::from_secs(10));
-                std::thread::sleep(Duration::from_millis(5));
+    fn pty_and_screen_work() {
+        let pty = portable_pty::native_pty_system();
+        let pair = pty.openpty(portable_pty::PtySize { rows: 10, cols: 40, pixel_width: 0, pixel_height: 0 }).unwrap();
+        let mut cmd = portable_pty::CommandBuilder::new("sh");
+        cmd.args(["-c", "printf '\\033[31mred\\033[0m'; stty size"]);
+        let mut child = pair.slave.spawn_command(cmd).unwrap();
+        drop(pair.slave);
+        let mut r = pair.master.try_clone_reader().unwrap();
+        let mut p = vt100::Parser::new(nz(10), nz(40), 0);
+        let mut buf = [0u8; 4096];
+        let start = std::time::Instant::now();
+        while !p.screen().contents().contains("10 40") && start.elapsed().as_secs() < 5 {
+            match r.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => p.process(&buf[..n]),
             }
-        };
-        t.input = "mkdir demo && cd demo && echo hi | tr a-z A-Z".into();
-        assert!(t.submit());
-        wait(&mut t);
-        assert_eq!(text(t.lines.last().unwrap()), "HI");
-        assert!(t.cwd.ends_with("demo"), "{}", t.cwd);
-        t.input = "sleep 30".into();
-        assert!(t.submit() && t.running());
-        let start = Instant::now();
-        t.interrupt();
-        assert!(!t.running() && start.elapsed() < Duration::from_secs(1));
-        std::thread::sleep(Duration::from_millis(100)); // the stopped sleep unwinds
-        t.input = "pwd".into();
-        t.submit();
-        wait(&mut t);
-        assert!(text(t.lines.last().unwrap()).ends_with("/demo"));
-        t.input = "clear".into();
-        t.submit();
-        wait(&mut t);
-        assert!(t.lines.is_empty());
-        assert!(crate::vlinux::usage().0 > 0, "saved on disk");
-        t.erase(Distro::Arch).unwrap();
-        t.input = "ls ~/demo".into();
-        t.submit();
-        wait(&mut t);
-        assert!(text(t.lines.last().unwrap()).contains("No such file"), "{:?}", t.lines.last());
-        let _ = std::fs::remove_dir_all(cfg);
+        }
+        let _ = child.wait();
+        assert!(p.screen().contents().contains("10 40"), "{:?}", p.screen().contents());
+        assert_eq!(p.screen().cell(0, 0).unwrap().fgcolor(), vt100::Color::Idx(1));
     }
 }

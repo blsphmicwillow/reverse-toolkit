@@ -41,7 +41,7 @@ mod yara;
 
 use gpui::{
     AnyElement, App, Application, Bounds, ClipboardItem, Context, ExternalPaths, FocusHandle, Image, ImageFormat,
-    KeyDownEvent, PathPromptOptions, ScrollHandle, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
+    KeyDownEvent, PathPromptOptions, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
     img, prelude::*, px, rgb, size,
 };
 use catalog::{parse_catalog, Category, Engine, Tool};
@@ -267,7 +267,8 @@ struct Toolkit {
     tls_busy: bool,
     _tls_job: Option<Task<()>>,
     term: terminal::Term,
-    term_scroll: ScrollHandle,
+    term_area: std::rc::Rc<std::cell::Cell<(f32, f32)>>, // terminal body size in px, measured while painting
+    term_ticking: bool,
     term_erase_armed: Option<terminal::Distro>, // first click on Erase data arms, the second erases
     term_usage: (u64, u64),                     // bytes on disk: (arch, kali), refreshed after commands
     ti_input: String,
@@ -287,6 +288,8 @@ struct Toolkit {
     clippy_log: Vec<(bool, String)>, // (is_user, text), oldest first
     clippy_engine: Option<Arc<llm::Engine>>,
     clippy_model: Option<String>, // explicit .gguf path, else the default download
+    clippy_menu: bool,            // model picker open
+    clippy_cpu: Option<(sysinfo::System, f32)>, // CPU meter while the local model works
     clippy_status: String,
     clippy_busy: bool,
     clippy_idle: Option<Arc<Image>>,  // real Clippy sprite, looping; None -> drawn fallback
@@ -403,10 +406,11 @@ impl Toolkit {
             tls_out: None,
             tls_busy: false,
             _tls_job: None,
-            term: terminal::Term::new(terminal::Distro::Kali, Settings::load().vlinux_limit_gb as u64 * (1 << 30)),
+            term: terminal::Term::new(terminal::Distro::Kali),
             term_erase_armed: None,
             term_usage: vlinux::usage(),
-            term_scroll: ScrollHandle::new(),
+            term_area: Default::default(),
+            term_ticking: false,
             ti_input: String::new(),
             ti_out: None,
             ti_busy: false,
@@ -424,6 +428,8 @@ impl Toolkit {
             clippy_log: clippy::load_history(),
             clippy_engine: None,
             clippy_model: None,
+            clippy_menu: false,
+            clippy_cpu: None,
             clippy_status: String::new(),
             clippy_busy: false,
             clippy_idle: clippy::reel(clippy::IDLE_REEL),
@@ -681,7 +687,8 @@ impl Toolkit {
                 "nav-tls" => this.go(View::Tls, cx),
                 "nav-ti" => this.go(View::ThreatIntel, cx),
                 "nav-term" => {
-                    this.term_scroll.scroll_to_bottom();
+                    this.term.open();
+                    this.term_tick(cx);
                     this.go(View::Terminal, cx)
                 }
                 "nav-clippy" => this.go(View::Clippy, cx),
@@ -1436,56 +1443,43 @@ impl Toolkit {
 
     fn term_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
-        let t = &mut self.term;
-        if ks.modifiers.control || ks.modifiers.platform {
-            match ks.key.as_str() {
-                "c" => t.interrupt(),
-                "l" => t.lines.clear(),
-                "v" => {
-                    if let Some(s) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                        t.input.push_str(&s.replace(['\r', '\n'], " "));
-                    }
-                }
-                _ => return,
+        let m = &ks.modifiers;
+        // Ctrl+Shift+V (Cmd+V on macOS) pastes; plain Ctrl+V goes to the program like any terminal
+        if (m.control && m.shift || m.platform) && ks.key == "v" {
+            if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                self.term.send(t.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
             }
-        } else {
-            match ks.key.as_str() {
-                "enter" => {
-                    if t.submit() {
-                        self.term_tick(cx);
-                    }
-                }
-                "backspace" => drop(t.input.pop()),
-                "up" => t.history_prev(),
-                "down" => t.history_next(),
-                "escape" | "tab" => return,
-                _ => match typed(ks) {
-                    Some(c) => t.input.push_str(&c),
-                    _ => return,
-                },
-            }
+            return;
         }
-        self.term_scroll.scroll_to_bottom();
-        cx.notify();
+        if (m.control && m.shift || m.platform) && ks.key == "c" {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.term.text()));
+            return;
+        }
+        let typed = typed(ks);
+        if let Some(b) = terminal::key_bytes(&ks.key, m.control, m.alt, m.shift, typed.as_deref(), self.term.app_cursor()) {
+            self.term.send(&b);
+            cx.notify();
+        }
     }
 
-    /// Pull output from the running command every 100 ms until it ends.
+    /// Redraw the terminal when its screen changes, while it is open or setting up.
     fn term_tick(&mut self, cx: &mut Context<Self>) {
+        if self.term_ticking {
+            return;
+        }
+        self.term_ticking = true;
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+            cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
             let keep = this
                 .update(cx, |this, cx| {
-                    let k = this.term.poll();
-                    if !k {
-                        this.term_usage = vlinux::usage();
-                        let gb = Settings::load().vlinux_limit_gb;
-                        if gb != this.settings.vlinux_limit_gb {
-                            this.settings.vlinux_limit_gb = gb;
-                            this.term.set_limit(gb as u64 * (1 << 30));
-                        }
+                    if this.term.poll() {
+                        cx.notify();
                     }
-                    this.term_scroll.scroll_to_bottom();
-                    cx.notify();
+                    let k = matches!(this.view, View::Terminal) || this.term.state() == terminal::State::Installing;
+                    if !k {
+                        this.term_ticking = false;
+                        this.term_usage = vlinux::usage();
+                    }
                     k
                 })
                 .unwrap_or(false);
@@ -1496,60 +1490,203 @@ impl Toolkit {
         .detach();
     }
 
-    fn render_term(&self, cx: &mut Context<Self>) -> AnyElement {
-        use terminal::{Distro, Tone};
-        let kali = self.term.distro == Distro::Kali;
-        let kali_on = kali;
-        let (bg, fg) = if kali { (0x1b1e27, 0xd6dbe5) } else { (0x0d0f13, 0xcfd3da) };
-        // Kali: zsh default (green frame, bold blue user, bold path). Arch: stock bash, Arch blue user.
-        let style = move |t: Tone| -> (u32, bool) {
-            match t {
-                Tone::Text => (fg, false),
-                Tone::Err => (0xf07178, false),
-                Tone::Dim => (0x7d8590, false),
-                Tone::Frame if kali => (0x3fb950, false),
-                Tone::Frame => (fg, false),
-                Tone::User if kali => (0x3b8eea, true),
-                Tone::User => (0x1793d1, true),
-                Tone::Path => (if kali { 0xffffff } else { fg }, kali),
-                Tone::Sigil if kali => (0x3b8eea, true),
-                Tone::Sigil => (fg, false),
-            }
-        };
-        let row = |spans: &terminal::Line| {
-            let mut d = div().flex_none().flex().flex_wrap().min_h(px(17.));
-            for (text, tone) in spans {
-                let (c, bold) = style(*tone);
-                d = d.child(div().min_w(px(0.)).text_color(rgb(c)).when(bold, |d| d.font_weight(gpui::FontWeight::BOLD)).child(text.clone()));
-            }
-            d
-        };
-        // shortcut: renders the newest 1500 lines only; switch to uniform_list if scrollback must be longer
-        let skip = self.term.lines.len().saturating_sub(1500);
-        let mut body = div().id("term-body").flex_1().min_h(px(0.)).overflow_y_scroll().track_scroll(&self.term_scroll).p_3().rounded_md().bg(rgb(bg)).font_family(MONO).text_sm().flex().flex_col();
-        for l in &self.term.lines[skip..] {
-            body = body.child(row(l));
+    fn render_term(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        use terminal::{Distro, State};
+        const FONT: f32 = 13.;
+        const LH: f32 = 17.;
+        if !self.term_ticking {
+            self.term.open(); // first visit starts the shell; the tick loop keeps the screen live
+            self.term_tick(cx);
         }
-        if !self.term.running() {
-            let mut prompt = self.term.prompt();
-            let mut last = prompt.pop().unwrap_or_default();
-            for l in &prompt {
-                body = body.child(row(l));
-            }
-            last.push((self.term.input.clone(), Tone::Text));
-            last.push(("\u{2588}".into(), Tone::Text));
-            body = body.child(row(&last));
+        let d = self.term.distro;
+        let state = self.term.state();
+        let (bg, fg) = if d == Distro::Kali { (0x1b1e27u32, 0xd6dbe5u32) } else { (0x0d0f13, 0xcfd3da) };
+        // fit the PTY to the space the body had on the last paint
+        let cell_w = window.text_system().advance(window.text_system().resolve_font(&gpui::font(MONO)), px(FONT), 'M').map(|s| f32::from(s.width)).unwrap_or(FONT * 0.6);
+        let (aw, ah) = self.term_area.get();
+        if aw > 0. {
+            self.term.resize(((ah - 16.) / LH).floor() as u16, ((aw - 20.) / cell_w).floor() as u16);
         }
-        let pick = |id: &'static str, label: &'static str, d: Distro, cx: &mut Context<Self>| {
-            button(id, label).when(self.term.distro == d, |b| b.bg(rgb(th().surface_hi)).text_color(rgb(th().text_hi))).on_click(cx.listener(move |this, _, _, cx| {
-                this.term.set_distro(d);
+        let mut body = div().flex_none().flex().flex_col();
+        if let Ok(p) = self.term.parser.lock() {
+            let sc = p.screen();
+            let (rows, cols) = sc.size();
+            let (cr, cc) = sc.cursor_position();
+            let show_cursor = !sc.hide_cursor() && sc.scrollback() == 0 && state == State::Running;
+            let color = |c: vt100::Color, bold: bool, dflt: u32| match c {
+                vt100::Color::Default => dflt,
+                vt100::Color::Idx(i) if bold && i < 8 => terminal::palette(i + 8),
+                vt100::Color::Idx(i) => terminal::palette(i),
+                vt100::Color::Rgb(r, g, b) => (r as u32) << 16 | (g as u32) << 8 | b as u32,
+            };
+            for r in 0..rows.get() {
+                let mut row = div().flex().flex_none().h(px(LH)).overflow_hidden();
+                let mut run = String::new();
+                let mut style: Option<(u32, Option<u32>, bool, bool)> = None;
+                let flush = |row: gpui::Div, run: &mut String, st: Option<(u32, Option<u32>, bool, bool)>| -> gpui::Div {
+                    let Some((f, b, bold, ul)) = st else { return row };
+                    if run.is_empty() {
+                        return row;
+                    }
+                    row.child(div().flex_none().text_color(rgb(f)).when_some(b, |e, b| e.bg(rgb(b))).when(bold, |e| e.font_weight(gpui::FontWeight::BOLD)).when(ul, |e| e.underline()).child(std::mem::take(run)))
+                };
+                for c in 0..cols.get() {
+                    let Some(cell) = sc.cell(r, c) else { continue };
+                    if cell.is_wide_continuation() {
+                        continue;
+                    }
+                    let mut f = color(cell.fgcolor(), cell.bold(), fg);
+                    let mut b = match cell.bgcolor() {
+                        vt100::Color::Default => None,
+                        x => Some(color(x, false, bg)),
+                    };
+                    if cell.inverse() ^ (show_cursor && (r, c) == (cr, cc)) {
+                        let nb = f;
+                        f = b.unwrap_or(bg);
+                        b = Some(nb);
+                    }
+                    let st = Some((f, b, cell.bold(), cell.underline()));
+                    if st != style {
+                        row = flush(row, &mut run, style);
+                        style = st;
+                    }
+                    run.push_str(if cell.has_contents() { cell.contents() } else { " " });
+                }
+                body = body.child(flush(row, &mut run, style));
+            }
+        }
+        let area = self.term_area.clone();
+        let screen = div()
+            .id("term-body")
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_hidden()
+            .px(px(10.))
+            .py(px(8.))
+            .rounded_md()
+            .bg(rgb(bg))
+            .font_family(MONO)
+            .text_size(px(FONT))
+            .line_height(px(LH))
+            .on_scroll_wheel(cx.listener(move |this, ev: &gpui::ScrollWheelEvent, _, cx| {
+                let dy = f32::from(ev.delta.pixel_delta(px(LH)).y);
+                this.term.scroll((dy / LH).round() as i32);
+                cx.notify();
+            }))
+            .child(
+                gpui::canvas(
+                    move |b, window, _| {
+                        let s = (f32::from(b.size.width), f32::from(b.size.height));
+                        if area.get() != s {
+                            area.set(s);
+                            window.refresh();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(body);
+        let pick = |id: &'static str, label: &'static str, to: Distro, cx: &mut Context<Self>| {
+            button(id, label).when(d == to, |b| b.bg(rgb(th().surface_hi)).text_color(rgb(th().text_hi))).on_click(cx.listener(move |this, _, _, cx| {
+                this.term.set_distro(to);
                 this.term_erase_armed = None;
                 this.term_usage = vlinux::usage();
-                this.term_scroll.scroll_to_bottom();
+                this.term_tick(cx);
                 cx.notify();
             }))
         };
-        let text: String = self.term.lines.iter().rev().take(300).rev().map(|l| l.iter().map(|s| s.0.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n");
+        let text = self.term.text();
+        let name = d.name();
+        let size_note = if d == Distro::Kali { "about 130 MB download, 1.5 GB set up with fastfetch, nmap, whatweb, sslscan, gobuster, dirb, wfuzz, sqlmap" } else { "about 130 MB download, 900 MB set up with fastfetch, vim, nano" };
+        let toolbar = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(self.back(cx))
+            .child(pick("term-arch", "Arch", Distro::Arch, cx))
+            .child(pick("term-kali", "Kali", Distro::Kali, cx))
+            .when(state == State::NotInstalled, |t| {
+                t.child(button("term-install", format!("Install real {name} ({size_note})")).bg(rgb(th().accent)).text_color(rgb(th().text_hi)).on_click(cx.listener(|this, _, _, cx| {
+                    this.term.install();
+                    this.term_tick(cx);
+                    cx.notify();
+                })))
+            })
+            .when(state == State::Installing, |t| {
+                t.child(button("term-cancel", "Cancel setup").bg(rgb(th().warn_bg)).on_click(cx.listener(|this, _, _, cx| {
+                    this.term.cancel_install();
+                    cx.notify();
+                })))
+            })
+            .when(state == State::Exited, |t| {
+                t.child(button("term-restart", format!("Start {name} shell")).on_click(cx.listener(|this, _, _, cx| {
+                    this.term.start();
+                    this.term_tick(cx);
+                    cx.notify();
+                })))
+            })
+            .child(button("term-paste", "Paste (Ctrl+Shift+V)").on_click(cx.listener(|this, _, _, cx| {
+                if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    this.term.send(t.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
+                }
+            })))
+            .child(button("term-copy", "Copy screen (Ctrl+Shift+C)").on_click(cx.listener(|this, _, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(this.term.text())))))
+            .child(self.clippy_btn("term-clip", "Terminal screen", text, cx));
+        // disk use, the user's size budget, and erase
+        let (arch, kali) = self.term_usage;
+        let this_one = if d == Distro::Kali { kali } else { arch };
+        let gb = self.settings.vlinux_limit_gb;
+        let over = this_one > gb as u64 * (1 << 30);
+        let armed = self.term_erase_armed == Some(d);
+        let step = |up: bool| move |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+            const STEPS: [u32; 12] = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048];
+            let g = this.settings.vlinux_limit_gb;
+            this.settings.vlinux_limit_gb = if up { STEPS.iter().find(|&&s| s > g).copied().unwrap_or(g) } else { STEPS.iter().rev().find(|&&s| s < g).copied().unwrap_or(g) };
+            this.settings.save();
+            cx.notify();
+        };
+        let storage = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .text_xs()
+            .text_color(rgb(if over { th().warn } else { th().dim }))
+            .child(if cfg!(windows) { format!("Storage: {name} lives in WSL (see: wsl --system df). Budget {gb} GB") } else { format!("Storage: {name} {} of your {gb} GB budget  (Arch {}, Kali {}){}", vlinux::human(this_one), vlinux::human(arch), vlinux::human(kali), if over { "  over budget: clean up (pacman -Scc / apt clean) or erase" } else { "" }) })
+            .child(button("term-lim-down", "-").text_xs().on_click(cx.listener(step(false))))
+            .child(button("term-lim-up", "+").text_xs().on_click(cx.listener(step(true))))
+            .child(button("term-usage", "Refresh").text_xs().on_click(cx.listener(|this, _, _, cx| {
+                this.term_usage = vlinux::usage();
+                cx.notify();
+            })))
+            .child(div().flex_1())
+            .when(state != State::NotInstalled && state != State::Unsupported, |s| {
+                s.child(
+                    button("term-erase", if armed { format!("Click again: delete {name} ({}) for good", vlinux::human(this_one)) } else { format!("Erase {name}") })
+                        .text_xs()
+                        .when(armed, |b| b.bg(rgb(th().warn_bg)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.term_erase_armed == Some(d) {
+                                this.term_erase_armed = None;
+                                if let Err(e) = this.term.erase(d) {
+                                    this.status = Some(e);
+                                }
+                                this.term_usage = vlinux::usage();
+                            } else {
+                                this.term_erase_armed = Some(d);
+                            }
+                            cx.notify();
+                        })),
+                )
+            });
+        let hint = match state {
+            State::Unsupported => vlinux::unsupported().unwrap_or("").to_string(),
+            State::NotInstalled => format!("{name} is not installed yet. Install downloads the official {name} root filesystem and runs it natively in a rootless container: real {}, real packages, root inside, your own files untouched.", if d == Distro::Kali { "apt and Kali tools" } else { "pacman" }),
+            _ => format!("Real {name} in a container (you are root inside). Keys go to the shell, Esc included; use the Back button to leave. Wheel scrolls back."),
+        };
         div()
             .flex_1()
             .min_h(px(0.))
@@ -1558,74 +1695,10 @@ impl Toolkit {
             .flex()
             .flex_col()
             .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(self.back(cx))
-                    .child(pick("term-arch", "Arch", Distro::Arch, cx))
-                    .child(pick("term-kali", "Kali", Distro::Kali, cx))
-                    .child(button("term-clear", "Clear (Ctrl+L)").on_click(cx.listener(|this, _, _, cx| {
-                        this.term.lines.clear();
-                        cx.notify();
-                    })))
-                    .when(self.term.running(), |d| {
-                        d.child(button("term-stop", "Stop (Ctrl+C)").bg(rgb(th().warn_bg)).on_click(cx.listener(|this, _, _, cx| {
-                            this.term.interrupt();
-                            cx.notify();
-                        })))
-                    })
-                    .child(self.clippy_btn("term-clip", "Terminal output", text, cx)),
-            )
-            .child({
-                // disk use of the saved systems, the size limit, and erase
-                let (arch, kali) = self.term_usage;
-                let this_one = if kali_on { kali } else { arch };
-                let name = if kali_on { "Kali" } else { "Arch" };
-                let gb = self.settings.vlinux_limit_gb;
-                let armed = self.term_erase_armed == Some(self.term.distro);
-                let step = |up: bool| move |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
-                    const STEPS: [u32; 12] = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048];
-                    let g = this.settings.vlinux_limit_gb;
-                    let next = if up { STEPS.iter().find(|&&s| s > g).copied().unwrap_or(g) } else { STEPS.iter().rev().find(|&&s| s < g).copied().unwrap_or(g) };
-                    this.settings.vlinux_limit_gb = next;
-                    this.settings.save();
-                    this.term.set_limit(next as u64 * (1 << 30));
-                    cx.notify();
-                };
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(rgb(th().dim))
-                    .child(format!("Storage: {name} {} / {} GB limit  (Arch {}, Kali {}, total {})", vlinux::human(this_one), gb, vlinux::human(arch), vlinux::human(kali), vlinux::human(arch + kali)))
-                    .child(button("term-lim-down", "-").text_xs().on_click(cx.listener(step(false))))
-                    .child(button("term-lim-up", "+").text_xs().on_click(cx.listener(step(true))))
-                    .child(div().child("limit (or: disk-limit <GB>)"))
-                    .child(div().flex_1())
-                    .child(
-                        button("term-erase", if armed { format!("Click again: erase {name} ({}) for good", vlinux::human(this_one)) } else { format!("Erase {name} data") })
-                            .text_xs()
-                            .when(armed, |b| b.bg(rgb(th().warn_bg)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let d = this.term.distro;
-                                if this.term_erase_armed == Some(d) {
-                                    this.term_erase_armed = None;
-                                    if let Err(e) = this.term.erase(d) {
-                                        this.status = Some(e);
-                                    }
-                                    this.term_usage = vlinux::usage();
-                                } else {
-                                    this.term_erase_armed = Some(d);
-                                }
-                                cx.notify();
-                            })),
-                    )
-            })
-            .child(body)
-            .child(div().text_xs().text_color(rgb(th().dim)).child("An emulated Linux system with its own files, users and packages, saved on this computer and separate from it. Type 'help'. Line based: full-screen programs (vim, htop, less) do not work here."))
+            .child(toolbar)
+            .child(storage)
+            .child(screen)
+            .child(div().text_xs().text_color(rgb(th().dim)).child(hint))
             .into_any_element()
     }
 
@@ -2067,6 +2140,7 @@ impl Toolkit {
             return;
         }
         let use_claude = self.settings.clippy_claude;
+        let (cmodel, ceffort) = (self.settings.clippy_claude_model, self.settings.clippy_effort);
         let engine = if use_claude {
             if claude::credentials().is_none() {
                 self.clippy_status = "No Claude API key. Type /key followed by your key and press Enter (or set ANTHROPIC_API_KEY), or switch to Local.".into();
@@ -2100,13 +2174,29 @@ impl Toolkit {
         if self.settings.clippy_sound {
             self.clippy_voice = Some(clippy::speak(clippy::BUSY_REEL));
         }
+        self.clippy_cpu = (!use_claude).then(|| {
+            let mut s = sysinfo::System::new();
+            s.refresh_cpu_usage(); // usage is measured between two refreshes
+            (s, 0.0)
+        });
         cx.notify();
 
         // repaint while tokens stream in; stops when the reply finishes
+        let mut tick = 0u32;
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            tick += 1;
             let keep = this
                 .update(cx, |this, cx| {
+                    if tick % 4 == 0 {
+                        if let Some((s, pct)) = &mut this.clippy_cpu {
+                            s.refresh_cpu_usage();
+                            *pct = s.global_cpu_usage();
+                        }
+                    }
+                    if !this.clippy_busy {
+                        this.clippy_cpu = None;
+                    }
                     cx.notify();
                     this.clippy_busy
                 })
@@ -2124,7 +2214,7 @@ impl Toolkit {
                 .spawn(async move {
                     match engine {
                         Some(e) => e.reply_live(&system, &history, &live),
-                        None => claude::reply_live(&system, &history, &live),
+                        None => claude::reply_live(cmodel, ceffort, &system, &history, &live),
                     }
                 })
                 .await;
@@ -2168,9 +2258,9 @@ impl Toolkit {
                 _ => {}
             }
         }
-        if term && !self.term.lines.is_empty() {
-            let tail: Vec<String> = self.term.lines.iter().rev().take(40).rev().map(|l| l.iter().map(|x| x.0.as_str()).collect()).collect();
-            env.push(format!("Terminal ({:?} environment, cwd {}), last lines:\n{}", self.term.distro, self.term.cwd_display(), tail.join("\n")));
+        let screen = self.term.text();
+        if term && !screen.trim().is_empty() {
+            env.push(format!("Terminal (real {} Linux, root shell), visible screen:\n{}", self.term.distro.name(), screen.trim_end()));
         }
         if !env.is_empty() {
             s.push_str("\n\n# What you can see in reverse-toolkit right now\n");
@@ -2202,6 +2292,95 @@ impl Toolkit {
         clippy::forget_history();
         self.clippy_status = "Conversation erased from this device.".into();
         cx.notify();
+    }
+
+    /// The model picker: local Llama models (select or download) and Claude models with
+    /// their effort level and the API key state. Choosing closes it.
+    fn clippy_model_menu(&self, installed: &[usize], selected: Option<usize>, cx: &mut Context<Self>) -> gpui::Div {
+        let use_claude = self.settings.clippy_claude;
+        let row = |id: SharedString, title: String, note: String, active: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .when(active, |d| d.bg(rgb(th().surface_hi)))
+                .hover(|d| d.bg(rgb(th().surface_hi)))
+                .child(div().w(px(16.)).text_color(rgb(th().accent)).child(if active { "\u{2713}" } else { "" }))
+                .child(div().text_sm().text_color(rgb(th().text_hi)).child(title))
+                .child(div().text_xs().text_color(rgb(th().dim)).child(note))
+        };
+        let mut local = div().flex().flex_col().child(heading("On this device (private, free, offline)"));
+        for i in 0..llm::MODELS.len() {
+            let (label, _, _, size) = llm::MODELS[i];
+            let id = SharedString::from(format!("cm-llama-{i}"));
+            local = local.child(if installed.contains(&i) {
+                row(id, format!("Llama {label}"), "installed".into(), !use_claude && selected == Some(i) && self.clippy_model.is_none()).on_click(cx.listener(move |t, _, _, cx| {
+                    llm::select(i);
+                    t.clippy_engine = None;
+                    t.clippy_model = None;
+                    t.settings.clippy_claude = false;
+                    t.settings.save();
+                    t.clippy_menu = false;
+                    t.clippy_status = format!("Using Llama {} on this device.", llm::MODELS[i].0);
+                    cx.notify();
+                }))
+            } else {
+                row(id, format!("Llama {label}"), format!("download {size}"), false).on_click(cx.listener(move |t, _, _, cx| {
+                    t.clippy_menu = false;
+                    t.download_clippy_model(i, cx)
+                }))
+            });
+        }
+        let custom = self.clippy_model.as_deref().and_then(|p| std::path::Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned());
+        local = local.child(row("cm-gguf".into(), custom.clone().unwrap_or_else(|| "Your own .gguf model...".into()), "Llama-family GGUF file".into(), !use_claude && custom.is_some()).on_click(cx.listener(|t, _, _, cx| {
+            t.clippy_menu = false;
+            t.pick_clippy_model(cx)
+        })));
+        let key = claude::credentials().is_some();
+        let mut remote = div().flex().flex_col().child(heading("Claude (Anthropic API: messages and allowed context are sent to Anthropic, billed to your key)"));
+        for (i, (_, name, note, _)) in claude::MODELS.iter().enumerate() {
+            remote = remote.child(row(SharedString::from(format!("cm-claude-{i}")), format!("Claude {name}"), note.to_string(), use_claude && self.settings.clippy_claude_model == i).on_click(cx.listener(move |t, _, _, cx| {
+                t.settings.clippy_claude = true;
+                t.settings.clippy_claude_model = i;
+                t.settings.save();
+                t.clippy_menu = false;
+                t.clippy_status = if claude::credentials().is_some() { format!("Using Claude {} through the Anthropic API.", claude::MODELS[i].1) } else { "Claude needs an API key: type /key followed by your key and press Enter (or set ANTHROPIC_API_KEY).".into() };
+                cx.notify();
+            })));
+        }
+        let mut effort = div().flex().flex_wrap().items_center().gap_1().px_3().pt_1().child(div().text_xs().text_color(rgb(th().dim)).mr_2().child("Effort (how hard Claude thinks; higher is slower and costs more):"));
+        for (i, e) in claude::EFFORTS.iter().enumerate() {
+            let on = self.settings.clippy_effort == i;
+            effort = effort.child(button(SharedString::from(format!("cm-eff-{i}")), *e).text_xs().when(on, |b| b.bg(rgb(th().surface_hi)).text_color(rgb(th().text_hi))).on_click(cx.listener(move |t, _, _, cx| {
+                t.settings.clippy_effort = i;
+                t.settings.save();
+                cx.notify();
+            })));
+        }
+        remote = remote.child(effort).child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .pt_2()
+                .text_xs()
+                .text_color(rgb(if key { th().dim } else { th().warn }))
+                .child(if key { "API key: set." } else { "No API key: type /key followed by your key in the chat box (or set ANTHROPIC_API_KEY)." })
+                .when(key, |d| {
+                    d.child(button("cm-forget-key", "Forget saved key").text_xs().on_click(cx.listener(|t, _, _, cx| {
+                        claude::forget_key();
+                        t.clippy_status = "Saved Claude key deleted (environment variables, if set, still apply).".into();
+                        cx.notify();
+                    })))
+                }),
+        );
+        div().flex().flex_col().gap_2().p_2().rounded_md().border_1().border_color(rgb(th().border)).bg(rgb(th().panel)).child(local).child(remote)
     }
 
     fn download_clippy_model(&mut self, model: usize, cx: &mut Context<Self>) {
@@ -2341,6 +2520,7 @@ impl Toolkit {
         }
         if generating {
             let so_far = self.clippy_live.as_ref().and_then(|l| l.text.lock().ok().map(|t| t.clone())).unwrap_or_default();
+            let phase = self.clippy_live.as_ref().and_then(|l| l.status.lock().ok().map(|t| t.clone())).filter(|s| !s.is_empty());
             convo = convo.child(
                 div()
                     .flex()
@@ -2348,7 +2528,7 @@ impl Toolkit {
                     .gap_1()
                     .child(div().text_xs().text_color(rgb(th().accent)).child("Clippy"))
                     .child(if so_far.is_empty() {
-                        div().text_sm().text_color(rgb(th().dim)).child("Thinking (running on this device)...")
+                        div().text_sm().text_color(rgb(th().dim)).child(phase.unwrap_or_else(|| if self.settings.clippy_claude { "Thinking (Claude)...".into() } else { "Thinking (running on this device)...".into() }))
                     } else {
                         div().text_sm().text_color(rgb(th().text)).child(format!("{so_far} |"))
                     }),
@@ -2365,7 +2545,8 @@ impl Toolkit {
         let installed = llm::installed();
         let selected = llm::selected();
         let model = if use_claude {
-            format!("Claude Opus 5.5 - via Anthropic API{}", if claude::credentials().is_none() { " (no key: type /key ...)" } else { "" })
+            let (_, name, _, _) = claude::MODELS[self.settings.clippy_claude_model];
+            format!("Claude {name}, {} effort - Anthropic API{}", claude::EFFORTS[self.settings.clippy_effort], if claude::credentials().is_none() { " (no key)" } else { "" })
         } else {
             let name = match self.clippy_model.as_deref() {
                 Some(p) => std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -2391,7 +2572,12 @@ impl Toolkit {
                     div().h_full().rounded_full().w(px((140.0 * pct / 100.0).max(2.0) as f32)).bg(rgb(if pct > 80.0 { th().warn } else { th().accent })),
                 ),
             )
-            .child(format!("{pct:.1}%"));
+            .child(format!("{pct:.1}%"))
+            .when_some(self.clippy_cpu.as_ref().map(|c| c.1.clamp(0.0, 100.0)), |d, cpu| {
+                d.child(div().ml_3().child(format!("CPU {cpu:>3.0}%"))).child(
+                    div().w(px(90.)).h(px(6.)).rounded_full().bg(rgb(th().surface_hi)).child(div().h_full().rounded_full().w(px((90.0 * cpu / 100.0).max(2.0))).bg(rgb(if cpu > 90.0 { th().warn } else { th().accent }))),
+                )
+            });
         let chip = |id: &'static str, label: String, on: bool| {
             button(id, label).text_xs().when(on, |b| b.bg(rgb(th().surface_hi)).text_color(rgb(th().text_hi))).when(!on, |b| b.text_color(rgb(th().dim)))
         };
@@ -2467,18 +2653,16 @@ impl Toolkit {
                     .items_center()
                     .gap_2()
                     .child(button("clippy-attach", "+").on_click(cx.listener(|t, _, _, cx| t.attach_clippy(cx))))
-                    .child(chip("cl-local", "Local".into(), !use_claude).on_click(cx.listener(|t, _, _, cx| {
-                        t.settings.clippy_claude = false;
-                        t.settings.save();
-                        cx.notify();
-                    })))
-                    .child(chip("cl-claude", "Claude".into(), use_claude).on_click(cx.listener(|t, _, _, cx| {
-                        t.settings.clippy_claude = true;
-                        t.settings.save();
-                        cx.notify();
-                    })))
                     .child(div().flex_1())
-                    .child(div().text_xs().text_color(rgb(th().dim)).child(model))
+                    .child(
+                        button("clippy-model-pick", format!("{model}  {}", if self.clippy_menu { "\u{25B4}" } else { "\u{25BE}" }))
+                            .text_xs()
+                            .when(self.clippy_menu, |b| b.bg(rgb(th().surface_hi)))
+                            .on_click(cx.listener(|t, _, _, cx| {
+                                t.clippy_menu = !t.clippy_menu;
+                                cx.notify();
+                            })),
+                    )
                     .child(send),
             );
         let log_text: String = self.clippy_log.iter().map(|(u, t)| format!("{}: {t}", if *u { "You" } else { "Clippy" })).collect::<Vec<_>>().join("\n\n");
@@ -2526,6 +2710,7 @@ impl Toolkit {
                     .flex()
                     .flex_col()
                     .gap_2()
+                    .when(self.clippy_menu, |d| d.child(self.clippy_model_menu(&installed, selected, cx)))
                     .child(composer)
                     .child(
                         div()
@@ -2533,25 +2718,6 @@ impl Toolkit {
                             .flex_wrap()
                             .items_center()
                             .gap_2()
-                            .children((0..llm::MODELS.len()).map(|i| {
-                                let (label, _, _, size) = llm::MODELS[i];
-                                let id = SharedString::from(format!("clippy-model-{i}"));
-                                if installed.contains(&i) {
-                                    button(id, format!("Llama {label}"))
-                                        .when(!use_claude && selected == Some(i) && self.clippy_model.is_none(), |b| b.bg(rgb(th().surface_hi)).text_color(rgb(th().text_hi)))
-                                        .on_click(cx.listener(move |t, _, _, cx| {
-                                            llm::select(i);
-                                            t.clippy_engine = None;
-                                            t.clippy_model = None;
-                                            t.settings.clippy_claude = false;
-                                            t.settings.save();
-                                            t.clippy_status = format!("Using Llama {} on this device.", llm::MODELS[i].0);
-                                            cx.notify();
-                                        }))
-                                } else {
-                                    button(id, format!("Download {label} ({size})")).on_click(cx.listener(move |t, _, _, cx| t.download_clippy_model(i, cx)))
-                                }
-                            }))
                             .child(button("clippy-sound", if self.settings.clippy_sound { "Sound: on" } else { "Sound: off" }).on_click(cx.listener(|t, _, _, cx| {
                                 t.settings.clippy_sound = !t.settings.clippy_sound;
                                 t.settings.save();
@@ -2562,7 +2728,6 @@ impl Toolkit {
                                 }
                                 cx.notify();
                             })))
-                            .child(button("clippy-pick", "Load .gguf...").on_click(cx.listener(|t, _, _, cx| t.pick_clippy_model(cx))))
                             .when(!self.clippy_log.is_empty(), |d| {
                                 d.child(button("clippy-copy-all", "Copy chat").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(log_text.clone()))))
                                     .child(button("clippy-forget", "New chat (erase history)").on_click(cx.listener(|t, _, _, cx| t.forget_clippy(cx))))
@@ -2822,7 +2987,7 @@ impl Render for Toolkit {
             View::WebDisco => self.render_web(cx),
             View::Fingerprint => self.render_fp(cx),
             View::Tls => self.render_tls(cx),
-            View::Terminal => self.render_term(cx),
+            View::Terminal => self.render_term(window, cx),
             View::Coverage => self.render_coverage(cx),
             View::Updates => self.render_updates(cx),
             View::Settings => self.render_settings(cx),
@@ -2876,6 +3041,23 @@ impl Render for Toolkit {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    {
+        // `reverse-toolkit --rt-linux arch|kali`: the container launcher used by the terminal
+        let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(String::as_str) == Some("--rt-linux") {
+            vlinux::container_main(&args[2..]);
+        }
+        // `reverse-toolkit --rt-linux-install arch|kali`: set a system up without the window
+        if args.get(1).map(String::as_str) == Some("--rt-linux-install") {
+            let d = if args.get(2).map(String::as_str) == Some("kali") { vlinux::Distro::Kali } else { vlinux::Distro::Arch };
+            let r = vlinux::install(d, &mut |l| println!("{l}"), &std::sync::atomic::AtomicBool::new(false));
+            if let Err(e) = &r {
+                eprintln!("{e}");
+            }
+            std::process::exit(i32::from(r.is_err()));
+        }
+    }
     let cats = parse_catalog(include_str!("../catalog.txt"));
     let arg = std::env::args_os().nth(1).map(PathBuf::from); // `reverse-toolkit <file>` opens straight into analysis
     Application::new().run(move |cx: &mut App| {

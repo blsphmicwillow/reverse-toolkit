@@ -191,6 +191,20 @@ pub fn forget_history() {
 mod tests {
     use super::*;
 
+    /// Manual: cargo test plays_through_pipewire -- --ignored (Linux with PipeWire)
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn plays_through_pipewire() {
+        use rodio::cpal::traits::HostTrait;
+        assert_eq!(rodio::cpal::default_host().id(), rodio::cpal::HostId::PipeWire);
+        let stop = speak(BUSY_REEL);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let graph = std::process::Command::new("pw-dump").output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(graph.contains("reverse_toolkit") || graph.contains("reverse-toolkit"), "no stream from this process in the PipeWire graph");
+    }
+
     #[test]
     fn sheet_decodes_to_grid() {
         let s = sheet().expect("sprite sheet decodes");

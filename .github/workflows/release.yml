@@ -62,14 +62,14 @@ jobs:
         with: { name: "macos-${{ matrix.arch }}", path: "app/reverse-toolkit-macos-${{ matrix.arch }}.zip" }
 
   linux:
-    runs-on: ubuntu-22.04 # older glibc = AppImage runs on more distros
+    runs-on: ubuntu-24.04 # PipeWire >= 0.3.53 for Clippy's native PipeWire audio (22.04 has 0.3.48)
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev \
-            libx11-xcb-dev libvulkan-dev libfontconfig-dev libfreetype-dev libasound2-dev libssl-dev libfuse2
+            libx11-xcb-dev libvulkan-dev libfontconfig-dev libfreetype-dev libasound2-dev libpipewire-0.3-dev clang libssl-dev libfuse2t64
       - run: cargo test --release
       - run: cargo build --release
       - name: AppImage + tarball
@@ -112,7 +112,7 @@ jobs:
             cmake --version || true
             ls /usr/local/lib/libxkbcommon* /usr/local/lib/libxcb.so* 2>&1 || true
             export LIBRARY_PATH=/usr/local/lib
-            export RUSTFLAGS="-L/usr/local/lib"
+            export RUSTFLAGS="-L/usr/local/lib -C target-cpu=x86-64-v3" # env RUSTFLAGS replaces app/.cargo/config.toml
             cargo build --release > /tmp/build.log 2>&1 || {
               echo "=== cargo build failed ==="
               tail -n 120 /tmp/build.log

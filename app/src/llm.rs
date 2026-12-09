@@ -167,6 +167,15 @@ pub struct Live {
     pub text: Arc<std::sync::Mutex<String>>,
     pub stop: Arc<std::sync::atomic::AtomicBool>,
     pub used: Arc<AtomicU64>, // tokens the conversation occupies after this reply
+    pub status: Arc<std::sync::Mutex<String>>, // what it is doing before the first word
+}
+
+impl Live {
+    fn say(&self, s: String) {
+        if let Ok(mut st) = self.status.lock() {
+            *st = s;
+        }
+    }
 }
 
 /// A loaded tokenizer bound to a GGUF path. Send + Sync, so it lives on the UI
@@ -175,6 +184,7 @@ pub struct Engine {
     tokenizer: Tokenizer,
     gguf: PathBuf,
     eos: Vec<u32>,
+    weights: std::sync::Mutex<Option<ModelWeights>>, // loaded on the first reply, then kept
 }
 
 impl Engine {
@@ -184,13 +194,11 @@ impl Engine {
         if eos.is_empty() {
             return Err("tokenizer has no end-of-turn token; is this a Llama 3 tokenizer.json?".into());
         }
-        Ok(Engine { tokenizer, gguf: paths.gguf.clone(), eos })
+        Ok(Engine { tokenizer, gguf: paths.gguf.clone(), eos, weights: Default::default() })
     }
 
-    /// Reply to the conversation (`history` is (is_user, text), oldest first).
-    /// shortcut: the model is reloaded per call so turns never share a KV cache;
-    /// context is carried by the prompt. Fine for a local 1B model; revisit if we
-    /// want incremental decoding across turns.
+    /// Reply to the conversation (`history` is (is_user, text), oldest first). The weights
+    /// load once and stay in memory; each reply starts a fresh KV cache (position 0).
     #[cfg(test)]
     pub fn reply(&self, history: &[(bool, String)]) -> Result<String, String> {
         self.reply_live(CLIPPY_SYSTEM, history, &Live::default())
@@ -201,20 +209,34 @@ impl Engine {
     pub fn reply_live(&self, system: &str, history: &[(bool, String)], live: &Live) -> Result<String, String> {
         let prompt = build_prompt(system, history);
         let device = Device::Cpu;
-        let mut file = std::fs::File::open(&self.gguf).map_err(|e| e.to_string())?;
-        let content = gguf_file::Content::read(&mut file).map_err(|e| format!("bad GGUF: {e}"))?;
-        let mut model = ModelWeights::from_gguf(content, &mut file, &device).map_err(|e| format!("load failed: {e}"))?;
+        let started = std::time::Instant::now();
+        let mut model = {
+            let mut slot = self.weights.lock().map_err(|_| "model lock poisoned")?;
+            if slot.is_none() {
+                let name = self.gguf.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                live.say(format!("Loading {name} into memory (first message only)..."));
+                let mut file = std::fs::File::open(&self.gguf).map_err(|e| e.to_string())?;
+                let content = gguf_file::Content::read(&mut file).map_err(|e| format!("bad GGUF: {e}"))?;
+                *slot = Some(ModelWeights::from_gguf(content, &mut file, &device).map_err(|e| format!("load failed: {e}"))?);
+            }
+            slot.clone().expect("loaded above")
+        };
 
         let enc = self.tokenizer.encode(prompt, false).map_err(|e| e.to_string())?;
         let tokens = enc.get_ids();
         if tokens.is_empty() {
             return Err("empty prompt".into());
         }
+        if live.stop.load(Ordering::Relaxed) {
+            return Err("Stopped.".into());
+        }
+        live.say(format!("Reading your message and context ({} tokens) on the CPU...", tokens.len()));
         let mut lp = LogitsProcessor::new(42, Some(0.3), Some(0.9));
 
         let input = Tensor::new(tokens, &device).map_err(|e| e.to_string())?.unsqueeze(0).map_err(|e| e.to_string())?;
         let logits = model.forward(&input, 0).map_err(|e| e.to_string())?.squeeze(0).map_err(|e| e.to_string())?;
         let mut next = lp.sample(&logits).map_err(|e| e.to_string())?;
+        live.say(format!("Writing (prompt read in {:.0}s)...", started.elapsed().as_secs_f32()));
         let mut out = Vec::new();
         let mut pos = tokens.len();
         let mut stopped = false;

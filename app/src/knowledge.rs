@@ -144,25 +144,6 @@ fn today() -> String {
     format!("{:04}-{m:02}-{d:02}", yoe + era * 400 + i64::from(m <= 2))
 }
 
-/// (name, description, status) for every BlackArch tool, from the freshest copy of the
-/// tracker: the emulated systems' package catalogue.
-pub fn blackarch_rows() -> Vec<(String, String, String)> {
-    static ROWS: OnceLock<Vec<(String, String, String)>> = OnceLock::new();
-    ROWS.get_or_init(|| {
-        let (srcs, _) = load_sources();
-        let tsv = srcs.iter().find(|s| s.0 == "blackarch.tsv").map(|s| s.1.clone()).unwrap_or_default();
-        tsv.lines()
-            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-            .filter_map(|l| {
-                let f: Vec<&str> = l.split('\t').collect();
-                // excluded categories (dos, backdoor, ...) are not offered as packages
-                (!f.get(3).is_some_and(|s| s.starts_with("excluded"))).then(|| (f[0].to_string(), f.get(4).unwrap_or(&"").to_string(), f.get(3).unwrap_or(&"").to_string()))
-            })
-            .collect()
-    })
-    .clone()
-}
-
 fn cache_dir() -> Option<PathBuf> {
     crate::settings::config_path().and_then(|p| p.parent().map(|d| d.join("knowledge")))
 }
@@ -255,6 +236,10 @@ mod manual {
         let system = format!("{}\n\n# Reference material from this app (current; prefer it over memory when relevant)\n{}", crate::llm::CLIPPY_SYSTEM, refs.join("\n"));
         println!("REFS:\n{}\n", refs.join("\n"));
         let eng = crate::llm::Engine::load(&crate::llm::resolve(None).unwrap()).unwrap();
-        println!("ANSWER: {}", eng.reply_live(&system, &[(true, q)], &crate::llm::Live::default()).unwrap());
+        for round in 1..=2 {
+            let t = std::time::Instant::now();
+            let ans = eng.reply_live(&system, &[(true, q.clone())], &crate::llm::Live::default()).unwrap();
+            println!("ANSWER {round} ({:.1}s): {ans}", t.elapsed().as_secs_f32());
+        }
     }
 }
