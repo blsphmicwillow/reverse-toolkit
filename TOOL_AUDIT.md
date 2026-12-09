@@ -156,3 +156,17 @@ engine per family of near-identical tools), each with tests and a commit.
   self-signed, wrong host, TLS 1.0 only), github.com and rust-lang.org, plus a local
   rustls server in the tests. Not ported: full per-cipher enumeration, and
   vulnerability probes such as Heartbleed and ROBOT.
+
+## Built-in terminal (Arch / Kali style)
+
+`terminal.rs` plus the Terminal view: runs real commands through the system shell
+(`sh -c`, or `cmd /C` on Windows) in a tracked working directory, streaming stdout and
+stderr (stderr in red, non-zero exit codes shown). Two looks: Arch (stock bash
+`[user@archlinux dir]$`) and Kali (zsh two-line `┌──(user㉿kali)-[path]` / `└─$` in
+Kali's colours). Built-ins: cd, pwd, clear, history, whoami, hostname, neofetch, arch,
+kali, help. Up/Down history, Ctrl+C kills the running command, Ctrl+L clears. When the
+real tool is not installed, Kali tool names run the native engines: nmap / rustscan /
+naabu, whatweb / wafw00f / webtech / wig, sslscan / testssl / sslyze, gobuster / dirb /
+ffuf / feroxbuster / dirsearch, whois / dnsrecon / dnsenum. Limits: line based, not a
+VT100 emulator, so vim, htop, less and programs that wait for keyboard input do not work;
+the newest 1500 lines are drawn (5000 kept).

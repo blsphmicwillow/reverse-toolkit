@@ -27,6 +27,7 @@ mod portscan;
 mod reverse;
 mod secrets;
 mod settings;
+mod terminal;
 mod theme;
 mod tlsinspect;
 mod transforms;
@@ -37,7 +38,7 @@ mod yara;
 
 use gpui::{
     AnyElement, App, Application, Bounds, ClipboardItem, Context, ExternalPaths, FocusHandle, Image, ImageFormat,
-    KeyDownEvent, PathPromptOptions, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
+    KeyDownEvent, PathPromptOptions, ScrollHandle, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
     img, prelude::*, px, rgb, size,
 };
 use catalog::{parse_catalog, Category, Engine, Tool};
@@ -220,6 +221,7 @@ enum View {
     WebDisco,
     Fingerprint,
     Tls,
+    Terminal,
     ThreatIntel,
     Coverage,
     Updates,
@@ -261,6 +263,8 @@ struct Toolkit {
     tls_out: Option<Vec<String>>,
     tls_busy: bool,
     _tls_job: Option<Task<()>>,
+    term: terminal::Term,
+    term_scroll: ScrollHandle,
     ti_input: String,
     ti_out: Option<Vec<String>>,
     ti_busy: bool,
@@ -380,6 +384,8 @@ impl Toolkit {
             tls_out: None,
             tls_busy: false,
             _tls_job: None,
+            term: terminal::Term::new(terminal::Distro::Kali),
+            term_scroll: ScrollHandle::new(),
             ti_input: String::new(),
             ti_out: None,
             ti_busy: false,
@@ -544,6 +550,9 @@ impl Toolkit {
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.view, View::Terminal) {
+            return self.term_key(ev, cx);
+        }
         let ks = &ev.keystroke;
         let edit_target = match self.view {
             View::Chef => Some(&mut self.chef_input),
@@ -629,12 +638,13 @@ impl Toolkit {
             ("Web fingerprint / WAF", "nav-fp"),
             ("TLS / certificate scan", "nav-tls"),
             ("Threat intel (live)", "nav-ti"),
+            ("Terminal (Arch / Kali)", "nav-term"),
             ("Clippy", "nav-clippy"),
             ("Engine coverage", "nav-cov"),
             ("Check updates", "nav-upd"),
             ("Settings", "nav-set"),
         ] {
-            let active = matches!((id, &self.view), ("nav-set", View::Settings) | ("nav-clippy", View::Clippy));
+            let active = matches!((id, &self.view), ("nav-set", View::Settings) | ("nav-clippy", View::Clippy) | ("nav-term", View::Terminal));
             side = side.child(button(id, label).bg(rgb(th().nav)).when(active, |d| d.bg(rgb(th().surface_hi)).text_color(rgb(th().text_hi))).on_click(cx.listener(move |this, _, _, cx| match id {
                 "nav-chef" => this.go(View::Chef, cx),
                 "nav-crack" => this.go(View::Crack, cx),
@@ -646,6 +656,10 @@ impl Toolkit {
                 "nav-fp" => this.go(View::Fingerprint, cx),
                 "nav-tls" => this.go(View::Tls, cx),
                 "nav-ti" => this.go(View::ThreatIntel, cx),
+                "nav-term" => {
+                    this.term_scroll.scroll_to_bottom();
+                    this.go(View::Terminal, cx)
+                }
                 "nav-clippy" => this.go(View::Clippy, cx),
                 "nav-cov" => this.go(View::Coverage, cx),
                 "nav-upd" => this.check_updates(true, cx),
@@ -1393,6 +1407,143 @@ impl Toolkit {
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("fp-clip", "Web fingerprint", body, cx))).child(mono_block(o))
             })
             .child(div().text_xs().text_color(rgb(th().dim)).child("Contacts the target directly, including one harmless attack-looking request. Authorized targets only."))
+            .into_any_element()
+    }
+
+    fn term_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        let ks = &ev.keystroke;
+        let t = &mut self.term;
+        if ks.modifiers.control || ks.modifiers.platform {
+            match ks.key.as_str() {
+                "c" => t.interrupt(),
+                "l" => t.lines.clear(),
+                "v" => {
+                    if let Some(s) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                        t.input.push_str(&s.replace(['\r', '\n'], " "));
+                    }
+                }
+                _ => return,
+            }
+        } else {
+            match ks.key.as_str() {
+                "enter" => {
+                    if t.submit() {
+                        self.term_tick(cx);
+                    }
+                }
+                "backspace" => drop(t.input.pop()),
+                "up" => t.history_prev(),
+                "down" => t.history_next(),
+                "escape" | "tab" => return,
+                _ => match &ks.key_char {
+                    Some(c) if !c.chars().any(char::is_control) => t.input.push_str(c),
+                    _ => return,
+                },
+            }
+        }
+        self.term_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Pull output from the running command every 100 ms until it ends.
+    fn term_tick(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+            let keep = this
+                .update(cx, |this, cx| {
+                    let k = this.term.poll();
+                    this.term_scroll.scroll_to_bottom();
+                    cx.notify();
+                    k
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn render_term(&self, cx: &mut Context<Self>) -> AnyElement {
+        use terminal::{Distro, Tone};
+        let kali = self.term.distro == Distro::Kali;
+        let (bg, fg) = if kali { (0x1b1e27, 0xd6dbe5) } else { (0x0d0f13, 0xcfd3da) };
+        // Kali: zsh default (green frame, bold blue user, bold path). Arch: stock bash, Arch blue user.
+        let style = move |t: Tone| -> (u32, bool) {
+            match t {
+                Tone::Text => (fg, false),
+                Tone::Err => (0xf07178, false),
+                Tone::Dim => (0x7d8590, false),
+                Tone::Frame if kali => (0x3fb950, false),
+                Tone::Frame => (fg, false),
+                Tone::User if kali => (0x3b8eea, true),
+                Tone::User => (0x1793d1, true),
+                Tone::Path => (if kali { 0xffffff } else { fg }, kali),
+                Tone::Sigil if kali => (0x3b8eea, true),
+                Tone::Sigil => (fg, false),
+            }
+        };
+        let row = |spans: &terminal::Line| {
+            let mut d = div().flex_none().flex().flex_wrap().min_h(px(17.));
+            for (text, tone) in spans {
+                let (c, bold) = style(*tone);
+                d = d.child(div().min_w(px(0.)).text_color(rgb(c)).when(bold, |d| d.font_weight(gpui::FontWeight::BOLD)).child(text.clone()));
+            }
+            d
+        };
+        // shortcut: renders the newest 1500 lines only; switch to uniform_list if scrollback must be longer
+        let skip = self.term.lines.len().saturating_sub(1500);
+        let mut body = div().id("term-body").flex_1().min_h(px(0.)).overflow_y_scroll().track_scroll(&self.term_scroll).p_3().rounded_md().bg(rgb(bg)).font_family(MONO).text_sm().flex().flex_col();
+        for l in &self.term.lines[skip..] {
+            body = body.child(row(l));
+        }
+        if !self.term.running() {
+            let mut prompt = self.term.prompt();
+            let mut last = prompt.pop().unwrap_or_default();
+            for l in &prompt {
+                body = body.child(row(l));
+            }
+            last.push((self.term.input.clone(), Tone::Text));
+            last.push(("\u{2588}".into(), Tone::Text));
+            body = body.child(row(&last));
+        }
+        let pick = |id: &'static str, label: &'static str, d: Distro, cx: &mut Context<Self>| {
+            button(id, label).when(self.term.distro == d, |b| b.bg(rgb(th().surface_hi)).text_color(rgb(th().text_hi))).on_click(cx.listener(move |this, _, _, cx| {
+                this.term.set_distro(d);
+                this.term_scroll.scroll_to_bottom();
+                cx.notify();
+            }))
+        };
+        let text: String = self.term.lines.iter().rev().take(300).rev().map(|l| l.iter().map(|s| s.0.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n");
+        div()
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_hidden()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(self.back(cx))
+                    .child(pick("term-arch", "Arch", Distro::Arch, cx))
+                    .child(pick("term-kali", "Kali", Distro::Kali, cx))
+                    .child(button("term-clear", "Clear (Ctrl+L)").on_click(cx.listener(|this, _, _, cx| {
+                        this.term.lines.clear();
+                        cx.notify();
+                    })))
+                    .when(self.term.running(), |d| {
+                        d.child(button("term-stop", "Stop (Ctrl+C)").bg(rgb(th().warn_bg)).on_click(cx.listener(|this, _, _, cx| {
+                            this.term.interrupt();
+                            cx.notify();
+                        })))
+                    })
+                    .child(self.clippy_btn("term-clip", "Terminal output", text, cx)),
+            )
+            .child(body)
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Runs real commands in your system shell. Type 'help' for built-ins. Line based: full-screen programs (vim, htop, less) and interactive prompts do not work here."))
             .into_any_element()
     }
 
@@ -2393,6 +2544,7 @@ impl Render for Toolkit {
             View::WebDisco => self.render_web(cx),
             View::Fingerprint => self.render_fp(cx),
             View::Tls => self.render_tls(cx),
+            View::Terminal => self.render_term(cx),
             View::Coverage => self.render_coverage(cx),
             View::Updates => self.render_updates(cx),
             View::Settings => self.render_settings(cx),
