@@ -2316,7 +2316,9 @@ impl Toolkit {
                     if tick % 4 == 0 {
                         if let Some((s, pct)) = &mut this.clippy_cpu {
                             s.refresh_cpu_usage();
-                            *pct = s.global_cpu_usage();
+                            // Exponential moving average: glide toward the reading instead of
+                            // snapping, so a stale burst after the window is restored can't spike it.
+                            *pct = *pct * 0.6 + s.global_cpu_usage().clamp(0.0, 100.0) * 0.4;
                         }
                     }
                     if !this.clippy_busy {
@@ -2710,12 +2712,20 @@ impl Toolkit {
                     div().h_full().rounded_full().w(px((140.0 * pct / 100.0).max(2.0) as f32)).bg(rgb(if pct > 80.0 { th().warn } else { th().accent })),
                 ),
             )
-            .child(format!("{pct:.1}%"))
-            .when_some(self.clippy_cpu.as_ref().map(|c| c.1.clamp(0.0, 100.0)), |d, cpu| {
-                d.child(div().ml_3().child(format!("CPU {cpu:>3.0}%"))).child(
-                    div().w(px(90.)).h(px(6.)).rounded_full().bg(rgb(th().surface_hi)).child(div().h_full().rounded_full().w(px((90.0 * cpu / 100.0).max(2.0))).bg(rgb(if cpu > 90.0 { th().warn } else { th().accent }))),
-                )
-            });
+            .child(format!("{pct:.1}%"));
+        // CPU meter sits on its own row below the context bar, so the context row does not
+        // shift as the number changes (the cause of the jitter when the window is restored).
+        let cpu_bar = self.clippy_cpu.as_ref().map(|c| c.1.clamp(0.0, 100.0)).map(|cpu| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_xs()
+                .text_color(rgb(th().dim))
+                .child(div().w(px(70.)).child(format!("CPU {cpu:>3.0}%")))
+                .child(div().w(px(140.)).h(px(6.)).rounded_full().bg(rgb(th().surface_hi)).child(div().h_full().rounded_full().w(px((140.0 * cpu / 100.0).max(2.0))).bg(rgb(if cpu > 90.0 { th().warn } else { th().accent }))))
+        });
+        let header_meters = div().flex().flex_col().items_end().gap_1().child(ctx_bar).children(cpu_bar);
         let chip = |id: &'static str, label: String, on: bool| {
             button(id, label).text_xs().when(on, |b| b.bg(rgb(th().surface_hi)).text_color(rgb(th().text_hi))).when(!on, |b| b.text_color(rgb(th().dim)))
         };
@@ -2826,7 +2836,7 @@ impl Toolkit {
                         "Runs on this device. Nothing leaves your machine; history is saved locally."
                     }))
                     .child(div().flex_1())
-                    .child(ctx_bar),
+                    .child(header_meters),
             )
             .child(
                 // conversation on the left, Clippy standing at the bottom right above the chat box
