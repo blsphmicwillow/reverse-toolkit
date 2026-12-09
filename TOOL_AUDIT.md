@@ -157,19 +157,34 @@ engine per family of near-identical tools), each with tests and a commit.
   rustls server in the tests. Not ported: full per-cipher enumeration, and
   vulnerability probes such as Heartbleed and ROBOT.
 
-## Built-in terminal (Arch / Kali style)
+## Built-in terminal: emulated Arch and Kali systems
 
-`terminal.rs` plus the Terminal view: runs real commands through the system shell
-(`sh -c`, or `cmd /C` on Windows) in a tracked working directory, streaming stdout and
-stderr (stderr in red, non-zero exit codes shown). Two looks: Arch (stock bash
-`[user@archlinux dir]$`) and Kali (zsh two-line `┌──(user㉿kali)-[path]` / `└─$` in
-Kali's colours). Built-ins: cd, pwd, clear, history, whoami, hostname, neofetch, arch,
-kali, help. Up/Down history, Ctrl+C kills the running command, Ctrl+L clears. When the
-real tool is not installed, Kali tool names run the native engines: nmap / rustscan /
-naabu, whatweb / wafw00f / webtech / wig, sslscan / testssl / sslyze, gobuster / dirb /
-ffuf / feroxbuster / dirsearch, whois / dnsrecon / dnsenum. Limits: line based, not a
-VT100 emulator, so vim, htop, less and programs that wait for keyboard input do not work;
-the newest 1500 lines are drawn (5000 kept).
+`vlinux.rs` is a small Linux system written in Rust, so it behaves the same on Windows,
+macOS and Linux and never touches the host's files. Each distro is its own machine:
+its own filesystem (FHS layout, /etc/os-release, passwd, group, shadow, motd, hosts,
+/proc/version, a home directory with a shell rc file), users (kali / your name, root via
+`sudo` or `sudo su`, root-only files and directories, Unix permission bits) and
+packages. The shell supports quoting, `$VARS` / `${VAR}` / `$?`, `~`, globs, aliases from
+the rc file, pipes, redirects (`>` `>>` `<` `2>` `2>>` `2>&1` `&>`) and `;` `&&` `||`.
+About 80 commands: coreutils (ls, cat, cp, mv, rm, find, grep with regex, sed s///,
+sort, uniq, cut, tr, wc, head, tail, tee, chmod, chown, stat, file, base64, xxd, md5sum
+and sha*sum, tree, du, df...), system info, real HTTP via curl and wget, and neofetch.
+
+Packages: Arch has pacman (-S, -Ss, -R, -Q, -Syu) and Kali has apt / apt-get / dpkg,
+both over the BlackArch catalogue plus base packages, with root checks and each distro's
+own error messages. Tools with a native engine really run once installed: nmap /
+rustscan / naabu, whatweb / wafw00f / webtech / wig, sslscan / testssl.sh / sslyze,
+gobuster / dirb / ffuf / feroxbuster / dirsearch / dirble, whois / dnsrecon / dnsenum.
+Kali ships with them and with /usr/share/wordlists; on Arch you install them. Other
+catalogue packages install but say they have no engine yet.
+
+Storage: an index file plus one blob per file under `<config>/vlinux/<distro>/`, written
+only when something changes. The toolbar shows the space each system uses, the size
+limit (-/+ from 1 GB to 2 TB, or `disk-limit <GB>` for any value; remembered in
+settings), and an Erase data button (click twice) that deletes the system and boots a
+fresh one. Writes past the limit fail with "No space left on device". Commands run on a
+background thread; Ctrl+C stops them. Limits: line based, so vim, nano, less, htop and
+programs that wait for typed input do not work; no ping (raw sockets).
 
 ## Clippy: Claude connector, context, environment, knowledge, models, sounds
 

@@ -5223,6 +5223,7 @@ dependencies = [
  "image",
  "md-5",
  "md4",
+ "regex",
  "rodio",
  "rustls",
  "serde_json",

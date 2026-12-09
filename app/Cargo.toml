@@ -12,6 +12,7 @@ ureq = { version = "3", features = ["json"] }
 # TLS inspection (already in the tree via ureq); aws-lc-rs, the same provider ureq uses
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 webpki-roots = "1"
+regex = "1"
 # Clippy sound effects (OGG Vorbis), played through the OS audio device
 rodio = { version = "0.23", default-features = false, features = ["playback", "vorbis"] }
 goblin = "0.10"

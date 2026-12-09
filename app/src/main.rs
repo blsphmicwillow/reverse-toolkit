@@ -34,6 +34,7 @@ mod theme;
 mod tlsinspect;
 mod transforms;
 mod uefi;
+mod vlinux;
 mod webdisco;
 mod update;
 mod yara;
@@ -267,6 +268,8 @@ struct Toolkit {
     _tls_job: Option<Task<()>>,
     term: terminal::Term,
     term_scroll: ScrollHandle,
+    term_erase_armed: Option<terminal::Distro>, // first click on Erase data arms, the second erases
+    term_usage: (u64, u64),                     // bytes on disk: (arch, kali), refreshed after commands
     ti_input: String,
     ti_out: Option<Vec<String>>,
     ti_busy: bool,
@@ -400,7 +403,9 @@ impl Toolkit {
             tls_out: None,
             tls_busy: false,
             _tls_job: None,
-            term: terminal::Term::new(terminal::Distro::Kali),
+            term: terminal::Term::new(terminal::Distro::Kali, Settings::load().vlinux_limit_gb as u64 * (1 << 30)),
+            term_erase_armed: None,
+            term_usage: vlinux::usage(),
             term_scroll: ScrollHandle::new(),
             ti_input: String::new(),
             ti_out: None,
@@ -1471,6 +1476,14 @@ impl Toolkit {
             let keep = this
                 .update(cx, |this, cx| {
                     let k = this.term.poll();
+                    if !k {
+                        this.term_usage = vlinux::usage();
+                        let gb = Settings::load().vlinux_limit_gb;
+                        if gb != this.settings.vlinux_limit_gb {
+                            this.settings.vlinux_limit_gb = gb;
+                            this.term.set_limit(gb as u64 * (1 << 30));
+                        }
+                    }
                     this.term_scroll.scroll_to_bottom();
                     cx.notify();
                     k
@@ -1486,6 +1499,7 @@ impl Toolkit {
     fn render_term(&self, cx: &mut Context<Self>) -> AnyElement {
         use terminal::{Distro, Tone};
         let kali = self.term.distro == Distro::Kali;
+        let kali_on = kali;
         let (bg, fg) = if kali { (0x1b1e27, 0xd6dbe5) } else { (0x0d0f13, 0xcfd3da) };
         // Kali: zsh default (green frame, bold blue user, bold path). Arch: stock bash, Arch blue user.
         let style = move |t: Tone| -> (u32, bool) {
@@ -1529,6 +1543,8 @@ impl Toolkit {
         let pick = |id: &'static str, label: &'static str, d: Distro, cx: &mut Context<Self>| {
             button(id, label).when(self.term.distro == d, |b| b.bg(rgb(th().surface_hi)).text_color(rgb(th().text_hi))).on_click(cx.listener(move |this, _, _, cx| {
                 this.term.set_distro(d);
+                this.term_erase_armed = None;
+                this.term_usage = vlinux::usage();
                 this.term_scroll.scroll_to_bottom();
                 cx.notify();
             }))
@@ -1561,8 +1577,55 @@ impl Toolkit {
                     })
                     .child(self.clippy_btn("term-clip", "Terminal output", text, cx)),
             )
+            .child({
+                // disk use of the saved systems, the size limit, and erase
+                let (arch, kali) = self.term_usage;
+                let this_one = if kali_on { kali } else { arch };
+                let name = if kali_on { "Kali" } else { "Arch" };
+                let gb = self.settings.vlinux_limit_gb;
+                let armed = self.term_erase_armed == Some(self.term.distro);
+                let step = |up: bool| move |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                    const STEPS: [u32; 12] = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048];
+                    let g = this.settings.vlinux_limit_gb;
+                    let next = if up { STEPS.iter().find(|&&s| s > g).copied().unwrap_or(g) } else { STEPS.iter().rev().find(|&&s| s < g).copied().unwrap_or(g) };
+                    this.settings.vlinux_limit_gb = next;
+                    this.settings.save();
+                    this.term.set_limit(next as u64 * (1 << 30));
+                    cx.notify();
+                };
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(rgb(th().dim))
+                    .child(format!("Storage: {name} {} / {} GB limit  (Arch {}, Kali {}, total {})", vlinux::human(this_one), gb, vlinux::human(arch), vlinux::human(kali), vlinux::human(arch + kali)))
+                    .child(button("term-lim-down", "-").text_xs().on_click(cx.listener(step(false))))
+                    .child(button("term-lim-up", "+").text_xs().on_click(cx.listener(step(true))))
+                    .child(div().child("limit (or: disk-limit <GB>)"))
+                    .child(div().flex_1())
+                    .child(
+                        button("term-erase", if armed { format!("Click again: erase {name} ({}) for good", vlinux::human(this_one)) } else { format!("Erase {name} data") })
+                            .text_xs()
+                            .when(armed, |b| b.bg(rgb(th().warn_bg)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let d = this.term.distro;
+                                if this.term_erase_armed == Some(d) {
+                                    this.term_erase_armed = None;
+                                    if let Err(e) = this.term.erase(d) {
+                                        this.status = Some(e);
+                                    }
+                                    this.term_usage = vlinux::usage();
+                                } else {
+                                    this.term_erase_armed = Some(d);
+                                }
+                                cx.notify();
+                            })),
+                    )
+            })
             .child(body)
-            .child(div().text_xs().text_color(rgb(th().dim)).child("Runs real commands in your system shell. Type 'help' for built-ins. Line based: full-screen programs (vim, htop, less) and interactive prompts do not work here."))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("An emulated Linux system with its own files, users and packages, saved on this computer and separate from it. Type 'help'. Line based: full-screen programs (vim, htop, less) do not work here."))
             .into_any_element()
     }
 

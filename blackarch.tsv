@@ -338,7 +338,7 @@ certipy	windows	https://github.com/ly4k/Certipy	todo	Active Directory Certificat
 certsync	exploitation	https://github.com/zblurx/certsync	todo	Dump NTDS remotely without DRSUAPI: using golden certificate and UnPAC the hash.
 cewl	automation	http://www.digininja.org/projects/cewl.php	todo	A custom word list generator.
 cflow	code-audit	http://www.gnu.org/software/cflow/	todo	A C program flow analyzer.
-chainsaw	defensive	https://github.com/countercept/chainsaw	todo	A powerful --˜first-response--™ capability to quickly identify threats within Windows event logs.
+chainsaw	defensive	https://github.com/countercept/chainsaw	todo	A powerful â€˜first-responseâ€™ capability to quickly identify threats within Windows event logs.
 chameleon	networking	https://github.com/mdsecactivebreach/Chameleon	todo	A tool for evading Proxy categorisation.
 chameleonmini	social	https://github.com/emsec/ChameleonMini	excluded: social (attack tooling, not ported)	Official repository of ChameleonMini, a freely programmable, portable tool for NFC security analysis that can emulate and clone contactless cards, read RFID tags and sniff/log RF data.
 changeme	scanner	https://github.com/ztgrace/changeme	todo	A default credential scanner.
@@ -719,7 +719,7 @@ exescan	binary	https://github.com/cysinfo/Exescan	todo	A tool to detect anomalie
 exiflooter	forensic	https://github.com/aydinnyunus/exifLooter	todo	Find geolocation on all image urls and directories also integrates with OpenStreetMap.
 exitmap	recon	https://github.com/NullHypothesis/exitmap	todo	A fast and modular scanner for Tor exit relays.
 expimp-lookup	binary	https://github.com/tr3w/ExpImp-Lookup	todo	Looks for all export and import names that contain a specified string in all Portable Executable in a directory tree.
-exploit-db	exploitation	http://www.exploit-db.com	todo	The Exploit Database (EDB) --- an ultimate archive of exploits and vulnerable software - A collection of hacks
+exploit-db	exploitation	http://www.exploit-db.com	todo	The Exploit Database (EDB) - an ultimate archive of exploits and vulnerable software - A collection of hacks
 exploitpack	exploitation	https://github.com/juansacco/exploitpack	todo	Exploit Pack - The next generation exploit framework.
 expose	binary	https://github.com/ExpoSEJS/ExpoSE	todo	A Dynamic Symbolic Execution (DSE) engine for JavaScript
 exrex	misc	https://github.com/asciimoo/exrex	todo	Irregular methods on regular expressions.
@@ -2056,7 +2056,7 @@ rfidiot	wireless	http://rfidiot.org/	todo	An open source python library for expl
 rfidtool	wireless	http://www.bindshell.net/tools/rfidtool.html	todo	An open source tool to read / write rfid tags.
 rhodiola	automation	https://github.com/utkusen/rhodiola	todo	Personalized wordlist generator with NLP, by analyzing tweets (A.K.A crunch2049).
 richsploit	exploitation	https://github.com/redtimmy/Richsploit	todo	Exploitation toolkit for RichFaces.
-rickshell	exploitation	https://github.com/Rickidevs/RickShell	todo	Modular Python C2 framework --- generate, encode, catch, and interact with reverse shells.
+rickshell	exploitation	https://github.com/Rickidevs/RickShell	todo	Modular Python C2 framework - generate, encode, catch, and interact with reverse shells.
 ridenum	cracker	https://github.com/trustedsec/ridenum	todo	A null session RID cycle attack for brute forcing domain controllers.
 ridrelay	recon	https://github.com/skorov/ridrelay	todo	Enumerate usernames on a domain where you have no creds by using SMB Relay with low priv.
 rifiuti2	forensic	https://github.com/abelcheung/rifiuti2	todo	A rewrite of rifiuti, a great tool from Foundstone folks for analyzing Windows Recycle Bin INFO2 file.
