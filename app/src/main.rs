@@ -29,6 +29,7 @@ mod settings;
 mod theme;
 mod transforms;
 mod uefi;
+mod webdisco;
 mod update;
 mod yara;
 
@@ -214,6 +215,7 @@ enum View {
     Exploit,
     Recon,
     PortScan,
+    WebDisco,
     ThreatIntel,
     Coverage,
     Updates,
@@ -243,6 +245,10 @@ struct Toolkit {
     scan_out: Option<Vec<String>>,
     scan_busy: bool,
     _scan_job: Option<Task<()>>,
+    web_input: String,
+    web_out: Option<Vec<String>>,
+    web_busy: bool,
+    _web_job: Option<Task<()>>,
     ti_input: String,
     ti_out: Option<Vec<String>>,
     ti_busy: bool,
@@ -350,6 +356,10 @@ impl Toolkit {
             scan_out: None,
             scan_busy: false,
             _scan_job: None,
+            web_input: String::new(),
+            web_out: None,
+            web_busy: false,
+            _web_job: None,
             ti_input: String::new(),
             ti_out: None,
             ti_busy: false,
@@ -522,6 +532,7 @@ impl Toolkit {
             View::Exploit => Some(&mut self.ex_input),
             View::Recon => Some(&mut self.recon_input),
             View::PortScan => Some(&mut self.scan_input),
+            View::WebDisco => Some(&mut self.web_input),
             View::ThreatIntel => Some(&mut self.ti_input),
             View::Clippy => Some(&mut self.clippy_input),
             _ => None,
@@ -548,9 +559,10 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Clippy) => return self.send_clippy(cx),
             "enter" if matches!(self.view, View::Recon) => return self.start_recon(cx),
             "enter" if matches!(self.view, View::PortScan) => return self.start_scan(cx),
+            "enter" if matches!(self.view, View::WebDisco) => return self.start_web(cx),
             "enter" if matches!(self.view, View::ThreatIntel) => return self.start_ti(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::ThreatIntel | View::Coverage | View::Clippy) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::ThreatIntel | View::Coverage | View::Clippy) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -589,6 +601,7 @@ impl Toolkit {
             ("Exploit kit", "nav-exploit"),
             ("Recon (live)", "nav-recon"),
             ("Port scan (live)", "nav-scan"),
+            ("Web content discovery", "nav-web"),
             ("Threat intel (live)", "nav-ti"),
             ("Clippy", "nav-clippy"),
             ("Engine coverage", "nav-cov"),
@@ -603,6 +616,7 @@ impl Toolkit {
                 "nav-exploit" => this.go(View::Exploit, cx),
                 "nav-recon" => this.go(View::Recon, cx),
                 "nav-scan" => this.go(View::PortScan, cx),
+                "nav-web" => this.go(View::WebDisco, cx),
                 "nav-ti" => this.go(View::ThreatIntel, cx),
                 "nav-clippy" => this.go(View::Clippy, cx),
                 "nav-cov" => this.go(View::Coverage, cx),
@@ -1265,6 +1279,50 @@ impl Toolkit {
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("scan-clip", "Port scan", body, cx))).child(mono_block(o))
             })
             .child(div().text_xs().text_color(rgb(th().dim)).child("Scanning hosts you do not own or have permission to test may be illegal. Authorized targets only."))
+            .into_any_element()
+    }
+
+    fn start_web(&mut self, cx: &mut Context<Self>) {
+        if self.web_busy {
+            return;
+        }
+        let input = self.web_input.trim().to_string();
+        // the open file, if any, is an extra wordlist (one path per line)
+        let words: Vec<String> = self.file.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| s.lines().map(str::to_string).collect()).unwrap_or_default();
+        self.web_busy = true;
+        self.web_out = Some(vec![format!("Probing {input} with {} extra words from the open file...", words.len())]);
+        cx.notify();
+        self._web_job = Some(cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { webdisco::run(&input, &words) }).await;
+            this.update(cx, |this, cx| {
+                this.web_busy = false;
+                this.web_out = Some(res.lines);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn render_web(&self, cx: &mut Context<Self>) -> AnyElement {
+        let run_label = if self.web_busy { "Probing..." } else { "Discover (Enter)" };
+        div()
+            .id("web")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().child(self.back(cx)).child(button("run-web", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_web(cx)))))
+            .child(div().text_lg().child("Web content discovery (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child("dirb / gobuster / dirsearch / feroxbuster / ffuf style: tries paths under a base URL and lists what exists, with status, size and redirect target. Soft-404 aware. Built-in list of common paths; open a wordlist file (one path per line) to add more, or type extra paths after the URL."))
+            .child(heading("Base URL [extra paths] - e.g.  http://127.0.0.1:8080  - then Enter"))
+            .child(mono_block(vec![format!("{}|", self.web_input)]))
+            .when_some(self.web_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("web-clip", "Web content discovery", body, cx))).child(mono_block(o))
+            })
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Sends many requests to the target. Authorized targets only."))
             .into_any_element()
     }
 
@@ -2220,6 +2278,7 @@ impl Render for Toolkit {
             View::Recon => self.render_recon(cx),
             View::ThreatIntel => self.render_ti(cx),
             View::PortScan => self.render_scan(cx),
+            View::WebDisco => self.render_web(cx),
             View::Coverage => self.render_coverage(cx),
             View::Updates => self.render_updates(cx),
             View::Settings => self.render_settings(cx),

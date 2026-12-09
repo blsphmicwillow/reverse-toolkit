@@ -545,15 +545,15 @@ dhcpig	scanner	https://github.com/kamorin/DHCPig	todo
 dhcpoptinj	networking	https://github.com/misje/dhcpoptinj	todo
 didier-stevens-suite		https://github.com/DidierStevens/DidierStevensSuite	todo
 dinouml	networking	http://kernel.embedromix.ro/us/	todo
-dirb	scanner	http://dirb.sourceforge.net/	todo
-dirble	webapp	https://github.com/nccgroup/dirble	todo
+dirb	scanner	http://dirb.sourceforge.net/	native: webdisco (content discovery)
+dirble	webapp	https://github.com/nccgroup/dirble	native: webdisco (content discovery)
 dirbuster	scanner	http://www.owasp.org/index.php/Category:OWASP_DirBuster_Project	todo
-dirbuster-ng	webapp	https://github.com/digination/dirbuster-ng	todo
+dirbuster-ng	webapp	https://github.com/digination/dirbuster-ng	native: webdisco (content discovery)
 directorytraversalscan	windows	http://sourceforge.net/projects/httpdirscan/	todo
 dirhunt	webapp	https://github.com/hahwul/dirhunt	todo
 dirscanner	scanner	http://packetstormsecurity.com/files/117773/Directory-Scanner-Tool.html	todo
 dirscraper	webapp	https://github.com/Cillian-Collins/dirscraper	todo
-dirsearch	webapp	https://github.com/maurosoria/dirsearch	todo
+dirsearch	webapp	https://github.com/maurosoria/dirsearch	native: webdisco (content discovery)
 dirstalk	scanner	https://github.com/stefanoj3/dirstalk	todo
 disitool	forensic	https://blog.didierstevens.com/my-software/#disitool	todo
 dislocker	crypto	https://github.com/Aorimn/dislocker	todo
@@ -756,17 +756,17 @@ featherduster	crypto	https://github.com/nccgroup/featherduster	todo
 fern-wifi-cracker	wireless	http://code.google.com/p/fern-wifi-cracker/	todo
 fernflower	decompiler	https://github.com/fesh0r/fernflower	todo
 fernmelder	scanner	https://github.com/stealth/fernmelder	todo
-feroxbuster	webapp	https://github.com/epi052/feroxbuster	todo
+feroxbuster	webapp	https://github.com/epi052/feroxbuster	native: webdisco (content discovery)
 ffdec	decompiler	https://github.com/jindrapetrik/jpexs-decompiler	todo
 ffm	exploitation	https://github.com/JusticeRage/FFM	todo
-ffuf	webapp	https://github.com/ffuf/ffuf	todo
+ffuf	webapp	https://github.com/ffuf/ffuf	native: webdisco (content discovery)
 ffuf-scripts	misc	https://github.com/ffuf/ffuf-scripts	todo
 fgscanner	scanner	http://www.fantaghost.com/fgscanner	todo
 fhttp	webapp	http://packetstormsecurity.com/files/104315/FHTTP-Attack-Tool.3.html	todo
 fi6s	scanner	https://github.com/sfan5/fi6s	todo
 fierce	recon	https://github.com/mschwager/fierce	native: recon (DNS/HTTP)
 fiked	honeypot	https://www.roe.ch/FakeIKEd	todo
-filebuster	webapp	https://github.com/henshin/filebuster	todo
+filebuster	webapp	https://github.com/henshin/filebuster	native: webdisco (content discovery)
 filefuzz	windows	http://www.fuzzing.org/	todo
 filegps	webapp	https://github.com/0blio/fileGPS	todo
 fileintel	malware	https://github.com/keithjjones/fileintel	todo
@@ -1372,7 +1372,7 @@ lotophagi	scanner	http://packetstormsecurity.com/files/55250/lotophagi.rar.html	
 lsrtunnel	spoof	http://www.synacklabs.net/projects/lsrtunnel/	excluded: spoof (attack tooling, not ported)
 lte-cell-scanner	radio	https://github.com/JiaoXianjun/LTE-Cell-Scanner	todo
 luksipc	crypto	http://www.johannes-bauer.com/linux/luksipc	todo
-lulzbuster	webapp	http://www.nullsecurity.net/tools/scanner.html	todo
+lulzbuster	webapp	http://www.nullsecurity.net/tools/scanner.html	native: webdisco (content discovery)
 lunar	scanner	https://github.com/lateralblast/lunar	todo
 luyten	decompiler	https://github.com/deathmarine/Luyten	todo
 lyricpass	automation	https://github.com/initstring/lyricpass	todo
@@ -2106,7 +2106,7 @@ rubilyn	backdoor	http://nullsecurity.net/tools/backdoor.html	excluded: backdoor 
 ruler	webapp	https://github.com/sensepost/ruler	todo
 rulesfinder	misc	https://github.com/synacktiv/rulesfinder	todo
 rupture	crypto	https://github.com/decrypto-org/rupture	todo
-rustbuster	webapp	https://github.com/phra/rustbuster	todo
+rustbuster	webapp	https://github.com/phra/rustbuster	native: webdisco (content discovery)
 rustcat	networking	https://github.com/robiot/rustcat	todo
 rusthound	recon	https://github.com/NH-RED-TEAM/RustHound	todo
 rusthound-ce	recon	https://github.com/g0h4n/RustHound-CE	todo

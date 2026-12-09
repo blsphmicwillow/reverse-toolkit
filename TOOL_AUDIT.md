@@ -135,3 +135,9 @@ engine per family of near-identical tools), each with tests and a commit.
 - Port #1: `portscan.rs`, a TCP connect scanner with banner grabbing (nmap -sT style,
   naabu, unicornscan, sandmap, scanless). Verified on this machine: a full 1-65535 scan of
   localhost in 1.8 s found exactly the ports `ss` reports as listening.
+- Port #2: `webdisco.rs`, web content discovery (dirb, dirble, dirbuster-ng, dirsearch,
+  feroxbuster, ffuf's directory mode, filebuster, lulzbuster, rustbuster). Built-in list of
+  common paths plus any wordlist file, 32 workers, redirects reported not followed, 401/403
+  counted as found, soft-404 filtering from a random-path baseline. Verified against a real
+  Python http.server: every planted file and directory found, no false positives. Not
+  ported: recursion into found directories and ffuf's general-purpose FUZZ keyword.
