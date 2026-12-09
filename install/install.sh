@@ -7,14 +7,17 @@ set -eu
 REPO="blsphmicwillow/reverse-toolkit"
 VERSION="latest"
 PREFIX=""
+FILE=""
 
 usage() {
     cat <<'EOF'
-Install Reverse Toolkit from the GitHub release.
+Install Reverse Toolkit from the GitHub release (newest build by default).
 
   -v, --version TAG   release tag to install (default: latest)
   -p, --prefix DIR    install directory (default: ~/.local/bin on Linux and FreeBSD,
                       ~/Applications on macOS)
+  -f, --file PATH     install an already-downloaded build (AppImage/tar.gz/zip)
+                      instead of downloading - e.g. the file the in-app updater saved
   -h, --help          show this help
 
 Assets published by the release workflow:
@@ -31,12 +34,13 @@ while [ $# -gt 0 ]; do
     case "$1" in
         -v|--version) VERSION="${2:?missing tag}"; shift 2 ;;
         -p|--prefix) PREFIX="${2:?missing dir}"; shift 2 ;;
+        -f|--file) FILE="${2:?missing path}"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "unknown option: $1"; usage; exit 2 ;;
     esac
 done
 
-if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+if [ -z "$FILE" ] && ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
     echo "Need curl or wget to download the release."
     exit 1
 fi
@@ -69,36 +73,57 @@ case "$os" in
         ;;
 esac
 
-if [ "$VERSION" = "latest" ]; then
-    url="https://github.com/$REPO/releases/latest/download/$asset"
-else
-    url="https://github.com/$REPO/releases/download/$VERSION/$asset"
-fi
-
 tmp="$(mktemp -d 2>/dev/null || mktemp -d -t reverse-toolkit)"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
-echo "Downloading $asset"
-if command -v curl >/dev/null 2>&1; then
-    curl -fL --retry 3 --progress-bar -o "$tmp/$asset" "$url"
+# Source of the build: an already-downloaded file, or the newest release.
+if [ -n "$FILE" ]; then
+    [ -f "$FILE" ] || { echo "No such file: $FILE"; exit 1; }
+    src="$FILE"
+    echo "Installing from $src"
 else
-    wget -O "$tmp/$asset" "$url"
+    if [ "$VERSION" = "latest" ]; then
+        url="https://github.com/$REPO/releases/latest/download/$asset"
+    else
+        url="https://github.com/$REPO/releases/download/$VERSION/$asset"
+    fi
+    echo "Downloading $asset"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fL --retry 3 --progress-bar -o "$tmp/$asset" "$url"
+    else
+        wget -O "$tmp/$asset" "$url"
+    fi
+    src="$tmp/$asset"
 fi
 
 mkdir -p "$PREFIX"
 
-if [ "$os" = "Darwin" ]; then
-    echo "Installing Reverse Toolkit.app into $PREFIX"
-    rm -rf "$PREFIX/Reverse Toolkit.app"
-    ditto -x -k "$tmp/$asset" "$PREFIX" 2>/dev/null || unzip -q -o "$tmp/$asset" -d "$PREFIX"
-    target="$PREFIX/Reverse Toolkit.app"
-    xattr -dr com.apple.quarantine "$target" 2>/dev/null || true
-else
-    echo "Installing reverse-toolkit into $PREFIX"
-    tar xzf "$tmp/$asset" -C "$tmp"
-    install -m 0755 "$tmp/reverse-toolkit" "$PREFIX/reverse-toolkit"
-    target="$PREFIX/reverse-toolkit"
-fi
+# Install by file type so a downloaded AppImage, tarball or macOS zip all work.
+case "$src" in
+    *.AppImage)
+        echo "Installing AppImage into $PREFIX"
+        install -m 0755 "$src" "$PREFIX/reverse-toolkit"
+        target="$PREFIX/reverse-toolkit"
+        ;;
+    *.zip)
+        echo "Installing Reverse Toolkit.app into $PREFIX"
+        rm -rf "$PREFIX/Reverse Toolkit.app"
+        ditto -x -k "$src" "$PREFIX" 2>/dev/null || unzip -q -o "$src" -d "$PREFIX"
+        target="$PREFIX/Reverse Toolkit.app"
+        xattr -dr com.apple.quarantine "$target" 2>/dev/null || true
+        ;;
+    *.tar.gz|*.tgz)
+        echo "Installing reverse-toolkit into $PREFIX"
+        tar xzf "$src" -C "$tmp"
+        install -m 0755 "$tmp/reverse-toolkit" "$PREFIX/reverse-toolkit"
+        target="$PREFIX/reverse-toolkit"
+        ;;
+    *)
+        echo "Installing reverse-toolkit into $PREFIX"
+        install -m 0755 "$src" "$PREFIX/reverse-toolkit"
+        target="$PREFIX/reverse-toolkit"
+        ;;
+esac
 
 if [ "$os" = "Linux" ] && [ "$PREFIX" = "$HOME/.local/bin" ]; then
     apps="$HOME/.local/share/applications"

@@ -5,6 +5,7 @@ mod archive;
 mod carve;
 mod catalog;
 mod crack;
+mod crypto;
 mod detect;
 mod dex;
 mod emu;
@@ -54,7 +55,7 @@ fn tab_for(engine: Engine) -> Option<Tab> {
         Engine::Indicators => Tab::Indicators,
         Engine::Packets => Tab::Packets,
         Engine::Archive => Tab::Archive,
-        Engine::Chef | Engine::Crack | Engine::Exploit => return None,
+        Engine::Chef | Engine::Crack | Engine::Crypto | Engine::Exploit => return None,
     })
 }
 
@@ -159,6 +160,7 @@ enum View {
     Analysis(Option<Result<Bundle, String>>, Tab),
     Chef,
     Crack,
+    Crypto,
     Exploit,
     Coverage,
     Updates,
@@ -178,6 +180,8 @@ struct Toolkit {
     crack_input: String,
     crack_algo: crack::Algo,
     crack_out: Option<String>,
+    crypto_input: String,
+    crypto_out: Option<Vec<String>>,
     func_sel: usize,
     ex_input: String,
     pending: Option<Tab>, // engine tab to open after the file picker returns
@@ -235,6 +239,8 @@ impl Toolkit {
             crack_input: String::new(),
             crack_algo: crack::Algo::Md5,
             crack_out: None,
+            crypto_input: String::new(),
+            crypto_out: None,
             func_sel: 0,
             ex_input: String::new(),
             pending: None,
@@ -335,6 +341,7 @@ impl Toolkit {
         let edit_target = match self.view {
             View::Chef => Some(&mut self.chef_input),
             View::Crack => Some(&mut self.crack_input),
+            View::Crypto => Some(&mut self.crypto_input),
             View::Exploit => Some(&mut self.ex_input),
             _ => None,
         };
@@ -355,8 +362,9 @@ impl Toolkit {
         match ks.key.as_str() {
             "backspace" => drop(buf.pop()),
             "enter" if matches!(self.view, View::Crack) => return self.start_crack(cx),
+            "enter" if matches!(self.view, View::Crypto) => return self.solve_crypto(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Exploit | View::Coverage) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Coverage) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -382,6 +390,7 @@ impl Toolkit {
             ("Analyze file", "nav-an"),
             ("CyberChef", "nav-chef"),
             ("Crack hash", "nav-crack"),
+            ("RSA crypto", "nav-crypto"),
             ("Exploit kit", "nav-exploit"),
             ("Engine coverage", "nav-cov"),
             ("Check updates", "nav-upd"),
@@ -391,6 +400,7 @@ impl Toolkit {
             side = side.child(button(id, label).bg(rgb(th().nav)).when(active, |d| d.bg(rgb(th().surface_hi)).text_color(rgb(th().text_hi))).on_click(cx.listener(move |this, _, _, cx| match id {
                 "nav-chef" => this.go(View::Chef, cx),
                 "nav-crack" => this.go(View::Crack, cx),
+                "nav-crypto" => this.go(View::Crypto, cx),
                 "nav-exploit" => this.go(View::Exploit, cx),
                 "nav-cov" => this.go(View::Coverage, cx),
                 "nav-upd" => this.check_updates(true, cx),
@@ -467,6 +477,7 @@ impl Toolkit {
                         .on_click(cx.listener(move |this, _, _, cx| match engine {
                             Some(Engine::Chef) => this.go(View::Chef, cx),
                             Some(Engine::Crack) => this.go(View::Crack, cx),
+                            Some(Engine::Crypto) => this.go(View::Crypto, cx),
                             Some(Engine::Exploit) => this.go(View::Exploit, cx),
                                                             Some(e) => match tab_for(e) {
                                 Some(tab) if this.file.is_some() => this.analyze_file(tab, cx),
@@ -1112,6 +1123,56 @@ impl Toolkit {
         pane.into_any_element()
     }
 
+    fn solve_crypto(&mut self, cx: &mut Context<Self>) {
+        // Tokens: n, e, [c] - decimal or 0xhex, whitespace/newline separated.
+        let tokens: Vec<&str> = self.crypto_input.split_whitespace().collect();
+        let nums: Vec<Option<u128>> = tokens.iter().map(|t| crypto::parse_int(t)).collect();
+        let (Some(Some(n)), Some(Some(e))) = (nums.first(), nums.get(1)) else {
+            self.crypto_out = Some(vec!["Enter at least a modulus n and exponent e (decimal or 0x...).".into(), "Example:  n e [c]   e.g.  3233 17 2790".into()]);
+            return cx.notify();
+        };
+        let (n, e) = (*n, *e);
+        let c = nums.get(2).copied().flatten();
+        self.crypto_out = Some(match crypto::attack(n, e, c) {
+            Ok(s) => {
+                let mut out = vec![
+                    format!("Factored via {}", s.method),
+                    format!("p   = {}", s.p),
+                    format!("q   = {}", s.q),
+                    format!("phi = {}", s.phi),
+                    format!("d   = {}", s.d),
+                ];
+                if let Some((m, ascii)) = s.plaintext {
+                    out.push(format!("m   = {m}"));
+                    out.push(format!("m (ascii) = {ascii}"));
+                }
+                out
+            }
+            Err(e) => vec![format!("No luck: {e}")],
+        });
+        cx.notify();
+    }
+
+    fn render_crypto(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("crypto")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().flex_wrap().gap_2().child(self.back(cx)).child(button("run-crypto", "Attack (Enter)").bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.solve_crypto(cx)))))
+            .child(div().text_lg().child("RSA attacks (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child("Covers RsaCtfTool / SageMath for small keys: trial division, Fermat (close primes) and Wiener (small d), then key recovery and decryption."))
+            .child(heading("Input: modulus, exponent, optional ciphertext - type or Ctrl+V, then Enter"))
+            .child(mono_block(vec![format!("{}|", self.crypto_input)]))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Format: n e [c]  (decimal or 0x hex, space or newline separated). Example: 3233 17 2790"))
+            .when_some(self.crypto_out.clone(), |d, lines| d.child(heading("Result")).child(mono_block(lines)))
+            .child(div().pt_2().text_xs().text_color(rgb(th().dim)).child("shortcut: 128-bit solver (moduli up to ~2^126), for CTF and teaching keys. For authorized use only."))
+            .into_any_element()
+    }
+
     fn render_exploit(&self, cx: &mut Context<Self>) -> AnyElement {
         let arg = self.ex_input.trim().to_string();
         let size = arg.parse::<usize>().ok().filter(|n| *n >= 4).unwrap_or(128).min(4096);
@@ -1289,6 +1350,7 @@ impl Render for Toolkit {
             View::Analysis(res, tab) => self.render_analysis(res.as_ref(), *tab, cx),
             View::Chef => self.render_chef(cx),
             View::Crack => self.render_crack(cx),
+            View::Crypto => self.render_crypto(cx),
             View::Exploit => self.render_exploit(cx),
             View::Coverage => self.render_coverage(cx),
             View::Updates => self.render_updates(cx),

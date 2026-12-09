@@ -18,6 +18,7 @@ pub enum Engine {
     Archive,
     Chef,
     Crack,
+    Crypto,
     Exploit,
 }
 
@@ -39,6 +40,7 @@ impl Engine {
             Engine::Archive => "Archive / mobile triage",
             Engine::Chef => "CyberChef",
             Engine::Crack => "Crack hash",
+            Engine::Crypto => "RSA crypto attacks",
             Engine::Exploit => "Exploit kit",
         }
     }
@@ -74,7 +76,8 @@ pub fn engine_for(cat: &str, name: &str) -> Option<Engine> {
         "Binwalk" | "UEFITool" | "CHIPSEC" | "FirmAE" | "Firmadyne" => Carve,
         "YARA" | "YARA-X" => Yara,
         "CyberChef" | "Ciphey" => Chef,
-        "Hashcat" | "John the Ripper" | "OpenSSL" | "RsaCtfTool" | "SageMath" | "libsodium" => Crack,
+        "RsaCtfTool" | "SageMath" => Crypto,
+        "Hashcat" | "John the Ripper" | "OpenSSL" | "libsodium" => Crack,
         "JADX" | "Apktool" | "MobSF" | "Androguard" | "GDA" | "Objection" | "Oletools" => Archive,
         "Mobile Verification Toolkit" | "libimobiledevice" | "OWASP MASTG" => Archive,
         "FLOSS" => Strings,
@@ -172,6 +175,7 @@ mod tests {
             Engine::Archive,
             Engine::Chef,
             Engine::Crack,
+            Engine::Crypto,
             Engine::Exploit,
         ] {
             assert!(all.iter().any(|t| t.engine == Some(e)), "no catalog row maps to {}", e.label());

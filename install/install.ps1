@@ -5,6 +5,7 @@
 param(
     [string]$Version = "latest",
     [string]$InstallDir = "$env:LOCALAPPDATA\Programs\ReverseToolkit",
+    [string]$File = "",
     [switch]$NoShortcut
 )
 
@@ -16,19 +17,25 @@ if ($env:PROCESSOR_ARCHITECTURE -notin @("AMD64", "x86")) {
     throw "No Windows build for $env:PROCESSOR_ARCHITECTURE (x86_64 only)."
 }
 
-if ($Version -eq "latest") {
-    $Url = "https://github.com/$Repo/releases/latest/download/$Asset"
-} else {
-    $Url = "https://github.com/$Repo/releases/download/$Version/$Asset"
-}
-
-Write-Host "Downloading $Asset"
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 $Exe = Join-Path $InstallDir "reverse-toolkit.exe"
-Invoke-WebRequest -Uri $Url -OutFile $Exe -UseBasicParsing
+
+if ($File -ne "") {
+    if (-not (Test-Path $File)) { throw "No such file: $File" }
+    Write-Host "Installing from $File"
+    Copy-Item -Path $File -Destination $Exe -Force
+} else {
+    if ($Version -eq "latest") {
+        $Url = "https://github.com/$Repo/releases/latest/download/$Asset"
+    } else {
+        $Url = "https://github.com/$Repo/releases/download/$Version/$Asset"
+    }
+    Write-Host "Downloading $Asset"
+    Invoke-WebRequest -Uri $Url -OutFile $Exe -UseBasicParsing
+}
 
 if (-not (Test-Path $Exe)) {
-    throw "Download failed: $Url"
+    throw "Install failed: no binary at $Exe"
 }
 
 if (-not $NoShortcut) {
