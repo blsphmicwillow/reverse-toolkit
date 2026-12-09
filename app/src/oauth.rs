@@ -191,7 +191,7 @@ pub fn sign_out() {
 
 /// Open a URL in the user's default browser.
 pub fn open_browser(url: &str) {
-    #[cfg(target_os = "linux")]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let cmd = ("xdg-open", vec![url]);
     #[cfg(target_os = "macos")]
     let cmd = ("open", vec![url]);
