@@ -28,6 +28,7 @@ mod ioc;
 mod claude;
 mod clippy;
 mod chatimport;
+mod openrouter;
 mod knowledge;
 mod llm;
 mod net;
@@ -2209,6 +2210,23 @@ impl Toolkit {
             self.clippy_status = "Saved Claude API key removed from this device.".into();
             return cx.notify();
         }
+        if let Some(key) = text.strip_prefix("/orkey ") {
+            self.clippy_status = match openrouter::save_key(key) {
+                Ok(()) => {
+                    self.settings.clippy_openrouter = true;
+                    self.settings.clippy_claude = false;
+                    self.settings.save();
+                    "OpenRouter key saved on this device (owner-only file). Clippy now answers through OpenRouter.".into()
+                }
+                Err(e) => format!("Key not saved: {e}"),
+            };
+            return cx.notify();
+        }
+        if text == "/orforget" {
+            openrouter::forget_key();
+            self.clippy_status = "Saved OpenRouter key removed from this device.".into();
+            return cx.notify();
+        }
         // an attached file analysis travels with this one message
         let text = match self.clippy_attach.take() {
             Some((title, body)) => format!("Attached: analysis of {title}\n```\n{}\n```\n\n{text}", body.chars().take(6000).collect::<String>()),
@@ -2281,9 +2299,21 @@ impl Toolkit {
         if self.clippy_busy {
             return;
         }
-        let use_claude = self.settings.clippy_claude;
-        let (cmodel, ceffort) = (self.settings.clippy_claude_model, self.settings.clippy_effort);
-        let engine = if use_claude {
+        enum Backend {
+            Local(Arc<llm::Engine>),
+            Claude(usize, usize),
+            OpenRouter(usize),
+        }
+        let backend = if self.settings.clippy_openrouter {
+            if !openrouter::have_key() {
+                self.clippy_status = "No OpenRouter key. Type /orkey followed by your key and press Enter (or set OPENROUTER_API_KEY), or switch backend.".into();
+                if self.clippy_input.is_empty() {
+                    self.clippy_input = text;
+                }
+                return cx.notify();
+            }
+            Backend::OpenRouter(self.settings.clippy_or_model)
+        } else if self.settings.clippy_claude {
             if !claude::credentials() {
                 self.clippy_status = "No Claude API key. Type /key followed by your key and press Enter (or set ANTHROPIC_API_KEY), or switch to Local.".into();
                 if self.clippy_input.is_empty() {
@@ -2291,10 +2321,10 @@ impl Toolkit {
                 }
                 return cx.notify();
             }
-            None
+            Backend::Claude(self.settings.clippy_claude_model, self.settings.clippy_effort)
         } else {
             match self.ensure_engine() {
-                Ok(e) => Some(e),
+                Ok(e) => Backend::Local(e),
                 Err(e) => {
                     self.clippy_status = e;
                     // keep what they typed so nothing is lost
@@ -2305,6 +2335,7 @@ impl Toolkit {
                 }
             }
         };
+        let is_local = matches!(backend, Backend::Local(_));
         let system = self.clippy_system(&text);
         self.clippy_log.push((true, text));
         clippy::save_chat(&self.clippy_chat_id, &self.clippy_log);
@@ -2316,7 +2347,7 @@ impl Toolkit {
         if self.settings.clippy_sound {
             self.clippy_voice = Some(clippy::speak(clippy::BUSY_REEL));
         }
-        self.clippy_cpu = (!use_claude).then(|| {
+        self.clippy_cpu = is_local.then(|| {
             let mut s = sysinfo::System::new();
             s.refresh_cpu_usage(); // usage is measured between two refreshes
             (s, 0.0)
@@ -2356,9 +2387,10 @@ impl Toolkit {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    match engine {
-                        Some(e) => e.reply_live(&system, &history, &live),
-                        None => claude::reply_live(cmodel, ceffort, &system, &history, &live),
+                    match backend {
+                        Backend::Local(e) => e.reply_live(&system, &history, &live),
+                        Backend::Claude(m, ef) => claude::reply_live(m, ef, &system, &history, &live),
+                        Backend::OpenRouter(m) => openrouter::reply_live(m, &system, &history, &live),
                     }
                 })
                 .await;
@@ -2513,6 +2545,7 @@ impl Toolkit {
     /// their effort level and the API key state. Choosing closes it.
     fn clippy_model_menu(&self, installed: &[usize], selected: Option<usize>, cx: &mut Context<Self>) -> gpui::Div {
         let use_claude = self.settings.clippy_claude;
+        let use_or = self.settings.clippy_openrouter;
         let row = |id: SharedString, title: String, note: String, active: bool| {
             div()
                 .id(id)
@@ -2534,11 +2567,12 @@ impl Toolkit {
             let (label, _, _, size) = llm::MODELS[i];
             let id = SharedString::from(format!("cm-llama-{i}"));
             local = local.child(if installed.contains(&i) {
-                row(id, format!("Llama {label}"), "installed".into(), !use_claude && selected == Some(i) && self.clippy_model.is_none()).on_click(cx.listener(move |t, _, _, cx| {
+                row(id, format!("Llama {label}"), "installed".into(), !use_claude && !use_or && selected == Some(i) && self.clippy_model.is_none()).on_click(cx.listener(move |t, _, _, cx| {
                     llm::select(i);
                     t.clippy_engine = None;
                     t.clippy_model = None;
                     t.settings.clippy_claude = false;
+                    t.settings.clippy_openrouter = false;
                     t.settings.save();
                     t.clippy_menu = false;
                     t.clippy_status = format!("Using Llama {} on this device.", llm::MODELS[i].0);
@@ -2552,7 +2586,7 @@ impl Toolkit {
             });
         }
         let custom = self.clippy_model.as_deref().and_then(|p| std::path::Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned());
-        local = local.child(row("cm-gguf".into(), custom.clone().unwrap_or_else(|| "Your own .gguf model...".into()), "Llama-family GGUF file".into(), !use_claude && custom.is_some()).on_click(cx.listener(|t, _, _, cx| {
+        local = local.child(row("cm-gguf".into(), custom.clone().unwrap_or_else(|| "Your own .gguf model...".into()), "Llama-family GGUF file".into(), !use_claude && !use_or && custom.is_some()).on_click(cx.listener(|t, _, _, cx| {
             t.clippy_menu = false;
             t.pick_clippy_model(cx)
         })));
@@ -2561,6 +2595,7 @@ impl Toolkit {
         for (i, (_, name, note, _)) in claude::MODELS.iter().enumerate() {
             remote = remote.child(row(SharedString::from(format!("cm-claude-{i}")), format!("Claude {name}"), note.to_string(), use_claude && self.settings.clippy_claude_model == i).on_click(cx.listener(move |t, _, _, cx| {
                 t.settings.clippy_claude = true;
+                t.settings.clippy_openrouter = false;
                 t.settings.clippy_claude_model = i;
                 t.settings.save();
                 t.clippy_menu = false;
@@ -2605,7 +2640,20 @@ impl Toolkit {
                 })))
             });
         remote = remote.child(effort).child(auth_row).child(div().px_3().text_xs().text_color(rgb(th().dim)).child("Sign-in opens Anthropic's own page; paste the code back with /login <code>. Or type /key <api key>."));
-        div().flex().flex_col().gap_2().p_2().rounded_md().border_1().border_color(rgb(th().border)).bg(rgb(th().panel)).child(local).child(remote)
+        let mut orouter = div().flex().flex_col().child(heading("OpenRouter (one key, many providers; messages are sent to OpenRouter and the chosen model)"));
+        for (i, (_, name)) in openrouter::MODELS.iter().enumerate() {
+            orouter = orouter.child(row(SharedString::from(format!("cm-or-{i}")), (*name).to_string(), String::new(), use_or && self.settings.clippy_or_model == i).on_click(cx.listener(move |t, _, _, cx| {
+                t.settings.clippy_openrouter = true;
+                t.settings.clippy_claude = false;
+                t.settings.clippy_or_model = i;
+                t.settings.save();
+                t.clippy_menu = false;
+                t.clippy_status = if openrouter::have_key() { format!("Using {} through OpenRouter.", openrouter::MODELS[i].1) } else { "OpenRouter needs a key: type /orkey followed by your key and press Enter (or set OPENROUTER_API_KEY).".into() };
+                cx.notify();
+            })));
+        }
+        orouter = orouter.child(div().px_3().pt_1().text_xs().text_color(rgb(if openrouter::have_key() { th().dim } else { th().warn })).child(if openrouter::have_key() { "OpenRouter key saved. Type /orforget to remove it.".to_string() } else { "No key yet. Type /orkey followed by your key (get one at openrouter.ai), or set OPENROUTER_API_KEY.".to_string() }));
+        div().flex().flex_col().gap_2().p_2().rounded_md().border_1().border_color(rgb(th().border)).bg(rgb(th().panel)).child(local).child(remote).child(orouter)
     }
 
     fn download_clippy_model(&mut self, model: usize, cx: &mut Context<Self>) {
@@ -2676,6 +2724,9 @@ impl Toolkit {
                     this.update(cx, |this, cx| {
                         this.clippy_model = Some(p.to_string_lossy().into_owned());
                         this.clippy_engine = None;
+                        this.settings.clippy_claude = false;
+                        this.settings.clippy_openrouter = false;
+                        this.settings.save();
                         match this.ensure_engine() {
                             Ok(_) => this.clippy_status = "Model loaded. Ask Clippy anything.".into(),
                             Err(e) => this.clippy_status = e,
@@ -2767,9 +2818,13 @@ impl Toolkit {
         };
 
         let use_claude = self.settings.clippy_claude;
+        let use_or = self.settings.clippy_openrouter;
         let installed = llm::installed();
         let selected = llm::selected();
-        let model = if use_claude {
+        let model = if use_or {
+            let (_, name) = openrouter::MODELS[self.settings.clippy_or_model];
+            format!("{name} - OpenRouter{}", if openrouter::have_key() { "" } else { " (no key)" })
+        } else if use_claude {
             let (_, name, _, _) = claude::MODELS[self.settings.clippy_claude_model];
             format!("Claude {name}, {} effort - Anthropic API{}", claude::EFFORTS[self.settings.clippy_effort], if !claude::credentials() { " (no key)" } else { "" })
         } else {
