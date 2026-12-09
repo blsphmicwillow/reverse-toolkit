@@ -12,6 +12,7 @@ mod hashid;
 mod checksum;
 mod cidr;
 mod epoch;
+mod flights;
 mod numbase;
 mod pem;
 mod uuid;
@@ -244,6 +245,7 @@ enum View {
     Pem,
     Cidr,
     Epoch,
+    Flights,
     ThreatIntel,
     Coverage,
     Updates,
@@ -312,6 +314,10 @@ struct Toolkit {
     cidr_out: Option<Vec<String>>,
     epoch_input: String,
     epoch_out: Option<Vec<String>>,
+    flights_input: String,
+    flights_out: Option<Vec<String>>,
+    flights_busy: bool,
+    _flights_job: Option<Task<()>>,
     func_sel: usize,
     ex_input: String,
     pending: Option<Tab>, // engine tab to open after the file picker returns
@@ -472,6 +478,10 @@ impl Toolkit {
             cidr_out: None,
             epoch_input: String::new(),
             epoch_out: None,
+            flights_input: String::new(),
+            flights_out: None,
+            flights_busy: false,
+            _flights_job: None,
             func_sel: 0,
             ex_input: String::new(),
             pending: None,
@@ -665,6 +675,7 @@ impl Toolkit {
             View::Pem => Some(&mut self.pem_input),
             View::Cidr => Some(&mut self.cidr_input),
             View::Epoch => Some(&mut self.epoch_input),
+            View::Flights => Some(&mut self.flights_input),
             View::Exploit => Some(&mut self.ex_input),
             View::Recon => Some(&mut self.recon_input),
             View::PortScan => Some(&mut self.scan_input),
@@ -703,6 +714,7 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Pem) => return self.run_pem(cx),
             "enter" if matches!(self.view, View::Cidr) => return self.run_cidr(cx),
             "enter" if matches!(self.view, View::Epoch) => return self.run_epoch(cx),
+            "enter" if matches!(self.view, View::Flights) => return self.run_flights(cx),
             "enter" if matches!(self.view, View::Clippy) && ks.modifiers.shift => buf.push('\n'),
             "enter" if matches!(self.view, View::Clippy) => return self.send_clippy(cx),
             "enter" if matches!(self.view, View::Recon) => return self.start_recon(cx),
@@ -712,7 +724,7 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Tls) => return self.start_tls(cx),
             "enter" if matches!(self.view, View::ThreatIntel) => return self.start_ti(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -762,6 +774,7 @@ impl Toolkit {
             ("Certificate decoder (PEM)", "nav-pem"),
             ("CIDR / IP calculator", "nav-cidr"),
             ("Epoch / timestamp", "nav-epoch"),
+            ("Flights nearby (live)", "nav-flights"),
             ("Threat intel (live)", "nav-ti"),
             ("Terminal (Arch / Kali)", "nav-term"),
             ("Clippy", "nav-clippy"),
@@ -788,6 +801,7 @@ impl Toolkit {
                 "nav-pem" => this.go(View::Pem, cx),
                 "nav-cidr" => this.go(View::Cidr, cx),
                 "nav-epoch" => this.go(View::Epoch, cx),
+                "nav-flights" => this.go(View::Flights, cx),
                 "nav-ti" => this.go(View::ThreatIntel, cx),
                 "nav-term" => {
                     this.term.open();
@@ -3099,6 +3113,47 @@ impl Toolkit {
         cx.notify();
     }
 
+    fn run_flights(&mut self, cx: &mut Context<Self>) {
+        if self.flights_busy {
+            return;
+        }
+        let q = self.flights_input.trim().to_string();
+        self.flights_busy = true;
+        self.flights_out = Some(vec!["Querying live ADS-B (api.adsb.lol)...".into()]);
+        cx.notify();
+        self._flights_job = Some(cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { flights::lookup(&q) }).await;
+            this.update(cx, |this, cx| {
+                this.flights_busy = false;
+                this.flights_out = Some(res);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn render_flights(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("flights")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().flex_wrap().gap_2().child(self.back(cx)).child(button("run-flights", "Look up (Enter)").bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.run_flights(cx)))))
+            .child(div().text_lg().child("Flights nearby (live ADS-B)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child("Live aircraft from the public api.adsb.lol feed (no key). Nothing about you is sent, only the location or flight you ask about."))
+            .child(heading("Location (lat, lon [, radius nm]), a callsign (UAL1628), or a 6-hex ICAO (a12ac9)"))
+            .child(mono_block(vec![format!("{}|", self.flights_input)]))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Example: 40.71, -74.0, 50"))
+            .when_some(self.flights_out.clone(), |d, lines| {
+                let body = lines.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("flights-clip", "Flights", body, cx))).child(mono_block(lines))
+            })
+            .into_any_element()
+    }
+
     fn render_epoch(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("epoch")
@@ -3521,6 +3576,7 @@ impl Render for Toolkit {
             View::Pem => self.render_pem(cx),
             View::Cidr => self.render_cidr(cx),
             View::Epoch => self.render_epoch(cx),
+            View::Flights => self.render_flights(cx),
             View::Exploit => self.render_exploit(cx),
             View::Recon => self.render_recon(cx),
             View::ThreatIntel => self.render_ti(cx),
