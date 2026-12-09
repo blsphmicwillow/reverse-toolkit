@@ -236,6 +236,11 @@ fn title_of(log: &[(bool, String)]) -> String {
 
 /// Write one chat. An empty log deletes the file instead (no blank chats pile up).
 pub fn save_chat(id: &str, log: &[(bool, String)]) {
+    save_chat_as(id, &title_of(log), log);
+}
+
+/// Write one chat with an explicit title (used by the importer to keep each app's own title).
+pub fn save_chat_as(id: &str, title: &str, log: &[(bool, String)]) {
     let Some(path) = chat_file(id) else { return };
     if log.is_empty() {
         let _ = std::fs::remove_file(&path);
@@ -244,7 +249,8 @@ pub fn save_chat(id: &str, log: &[(bool, String)]) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let v = serde_json::json!({"id": id, "title": title_of(log), "updated": now_ms(), "log": log});
+    let title = if title.trim().is_empty() { title_of(log) } else { title.to_string() };
+    let v = serde_json::json!({"id": id, "title": title, "updated": now_ms(), "log": log});
     let _ = std::fs::write(path, v.to_string());
 }
 

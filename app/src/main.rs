@@ -27,6 +27,7 @@ mod functions;
 mod ioc;
 mod claude;
 mod clippy;
+mod chatimport;
 mod knowledge;
 mod llm;
 mod net;
@@ -2442,6 +2443,17 @@ impl Toolkit {
         cx.notify();
     }
 
+    /// Pull in conversations OpenCode and Freebuff already store locally, as saved chats.
+    fn import_chats(&mut self, cx: &mut Context<Self>) {
+        let n = chatimport::import_all();
+        self.clippy_status = if n == 0 {
+            "No OpenCode or Freebuff chats found on this device.".into()
+        } else {
+            format!("Imported {n} chat(s) from OpenCode / Freebuff. Open one under Chats.")
+        };
+        cx.notify();
+    }
+
     /// Open a saved chat by id.
     fn load_chat(&mut self, id: String, cx: &mut Context<Self>) {
         self.clippy_log = clippy::load_chat(&id);
@@ -2465,6 +2477,14 @@ impl Toolkit {
     fn clippy_chats_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let chats = clippy::list_chats();
         let mut panel = div().id("clippy-chats-menu").flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(th().surface)).border_1().border_color(rgb(th().border)).max_h(px(260.)).overflow_y_scroll();
+        panel = panel.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().text_xs().text_color(rgb(th().muted)).child("Saved chats"))
+                .child(button("chats-import", "Import OpenCode / Freebuff").on_click(cx.listener(|t, _, _, cx| t.import_chats(cx)))),
+        );
         if chats.is_empty() {
             panel = panel.child(div().text_sm().text_color(rgb(th().muted)).p_1().child("No saved chats yet. Send a message to start one."));
         }

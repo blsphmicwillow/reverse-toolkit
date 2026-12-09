@@ -8,6 +8,7 @@ license = "MIT"
 [dependencies]
 gpui = "0.2.2"
 serde_json = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
 ureq = { version = "3", features = ["json"] }
 # TLS inspection (already in the tree via ureq); aws-lc-rs, the same provider ureq uses
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
