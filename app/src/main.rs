@@ -16,7 +16,9 @@ mod exploit;
 mod fingerprint;
 mod functions;
 mod ioc;
+mod claude;
 mod clippy;
+mod knowledge;
 mod llm;
 mod net;
 mod recon;
@@ -289,6 +291,9 @@ struct Toolkit {
     clippy_live: Option<llm::Live>,   // the reply being generated: streamed text + stop flag
     clippy_attach: Option<(String, String)>, // (title, body) sent with the next message
     last_summary: Option<(String, String)>,  // last analysed file, for the attach button
+    clippy_env: [bool; 4],                   // environment Clippy sees: OS, open file, terminal, app knowledge
+    clippy_used: u64,                        // context tokens the last reply reported (0 = estimate)
+    clippy_voice: Option<Arc<std::sync::atomic::AtomicBool>>, // stop flag of the playing sound loop
     _job: Option<Task<()>>,
     _upd_job: Option<Task<()>>,
     _clippy_job: Option<Task<()>>,
@@ -319,6 +324,17 @@ fn clippy_mascot(busy: bool) -> impl IntoElement {
         .items_center()
         .child(div().mt_2().flex().gap_1().child(eye()).child(eye()))
         .child(div().mt_1().w(px(16.)).h(px(20.)).rounded_md().border_2().border_color(rgb(th().accent)))
+}
+
+/// The text a keystroke types. GPUI on Windows reports Space as the named key "space"
+/// with no key_char (other platforms fill key_char), so map it here for every input.
+fn typed(ks: &gpui::Keystroke) -> Option<String> {
+    match ks.key_char.as_deref() {
+        Some(c) if !c.chars().any(char::is_control) => Some(c.to_string()),
+        Some(_) => None,
+        None if ks.key == "space" && !ks.modifiers.control && !ks.modifiers.platform && !ks.modifiers.alt => Some(" ".into()),
+        None => None,
+    }
 }
 
 fn heading(t: impl Into<SharedString>) -> gpui::Div {
@@ -408,6 +424,9 @@ impl Toolkit {
             clippy_idle: clippy::reel(clippy::IDLE_REEL),
             clippy_think: clippy::reel(clippy::BUSY_REEL),
             clippy_live: None,
+            clippy_env: [true; 4],
+            clippy_used: 0,
+            clippy_voice: None,
             clippy_attach: None,
             last_summary: None,
             _job: None,
@@ -602,8 +621,8 @@ impl Toolkit {
                 Some((o, r)) => return self.start_reverse(o, r, cx),
                 None => return,
             },
-            _ => match &ks.key_char {
-                Some(c) if !c.chars().any(char::is_control) => buf.push_str(c),
+            _ => match typed(ks) {
+                Some(c) => buf.push_str(&c),
                 _ => return,
             },
         }
@@ -1435,8 +1454,8 @@ impl Toolkit {
                 "up" => t.history_prev(),
                 "down" => t.history_next(),
                 "escape" | "tab" => return,
-                _ => match &ks.key_char {
-                    Some(c) if !c.chars().any(char::is_control) => t.input.push_str(c),
+                _ => match typed(ks) {
+                    Some(c) => t.input.push_str(&c),
                     _ => return,
                 },
             }
@@ -1636,6 +1655,8 @@ impl Toolkit {
     }
 
     fn check_updates(&mut self, open: bool, cx: &mut Context<Self>) {
+        // keep Clippy's knowledge of the app current alongside every update check
+        cx.background_executor().spawn(async { drop(knowledge::refresh()) }).detach();
         self.upd_msg = None;
         self.updates = None;
         if open {
@@ -1905,6 +1926,23 @@ impl Toolkit {
             return;
         }
         self.clippy_input.clear();
+        // commands handled here: never sent to a model or saved in the history
+        if let Some(key) = text.strip_prefix("/key ") {
+            self.clippy_status = match claude::save_key(key) {
+                Ok(()) => {
+                    self.settings.clippy_claude = true;
+                    self.settings.save();
+                    "Claude API key saved on this device (owner-only file). Clippy now answers through Claude.".into()
+                }
+                Err(e) => format!("Key not saved: {e}"),
+            };
+            return cx.notify();
+        }
+        if text == "/forget-key" {
+            claude::forget_key();
+            self.clippy_status = "Saved Claude API key removed from this device.".into();
+            return cx.notify();
+        }
         // an attached file analysis travels with this one message
         let text = match self.clippy_attach.take() {
             Some((title, body)) => format!("Attached: analysis of {title}\n```\n{}\n```\n\n{text}", body.chars().take(6000).collect::<String>()),
@@ -1965,17 +2003,30 @@ impl Toolkit {
         if self.clippy_busy {
             return;
         }
-        let engine = match self.ensure_engine() {
-            Ok(e) => e,
-            Err(e) => {
-                self.clippy_status = e;
-                // keep what they typed so nothing is lost
+        let use_claude = self.settings.clippy_claude;
+        let engine = if use_claude {
+            if claude::credentials().is_none() {
+                self.clippy_status = "No Claude API key. Type /key followed by your key and press Enter (or set ANTHROPIC_API_KEY), or switch to Local.".into();
                 if self.clippy_input.is_empty() {
                     self.clippy_input = text;
                 }
                 return cx.notify();
             }
+            None
+        } else {
+            match self.ensure_engine() {
+                Ok(e) => Some(e),
+                Err(e) => {
+                    self.clippy_status = e;
+                    // keep what they typed so nothing is lost
+                    if self.clippy_input.is_empty() {
+                        self.clippy_input = text;
+                    }
+                    return cx.notify();
+                }
+            }
         };
+        let system = self.clippy_system(&text);
         self.clippy_log.push((true, text));
         clippy::save_history(&self.clippy_log);
         self.clippy_busy = true;
@@ -1983,6 +2034,9 @@ impl Toolkit {
         let live = llm::Live::default();
         self.clippy_live = Some(live.clone());
         let history = self.clippy_log.clone();
+        if self.settings.clippy_sound {
+            self.clippy_voice = Some(clippy::speak(clippy::BUSY_REEL));
+        }
         cx.notify();
 
         // repaint while tokens stream in; stops when the reply finishes
@@ -2001,10 +2055,26 @@ impl Toolkit {
         .detach();
 
         self._clippy_job = Some(cx.spawn(async move |this, cx| {
-            let res = cx.background_executor().spawn(async move { engine.reply_live(&history, &live) }).await;
+            let used = live.used.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    match engine {
+                        Some(e) => e.reply_live(&system, &history, &live),
+                        None => claude::reply_live(&system, &history, &live),
+                    }
+                })
+                .await;
             this.update(cx, |this, cx| {
                 this.clippy_busy = false;
                 this.clippy_live = None;
+                if let Some(v) = this.clippy_voice.take() {
+                    v.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                let u = used.load(std::sync::atomic::Ordering::Relaxed);
+                if u > 0 {
+                    this.clippy_used = u;
+                }
                 match res {
                     Ok(reply) => {
                         this.clippy_log.push((false, reply));
@@ -2019,7 +2089,51 @@ impl Toolkit {
         }));
     }
 
+    /// Persona plus the environment the user has switched on: host, open file and its
+    /// analysis, the terminal session, and the app-knowledge passages for `question`.
+    fn clippy_system(&self, question: &str) -> String {
+        let mut s = String::from(llm::CLIPPY_SYSTEM);
+        let [os, file, term, know] = self.clippy_env;
+        let mut env = Vec::new();
+        if os {
+            env.push(format!("Host: {} {}, reverse-toolkit {}.", std::env::consts::OS, std::env::consts::ARCH, update::VERSION));
+        }
+        if file {
+            match (&self.file, &self.last_summary) {
+                (Some(p), Some((title, body))) => env.push(format!("Open file: {} (analysis of {title}):\n{}", p.display(), body.chars().take(4000).collect::<String>())),
+                (Some(p), None) => env.push(format!("Open file: {} (not analysed yet).", p.display())),
+                _ => {}
+            }
+        }
+        if term && !self.term.lines.is_empty() {
+            let tail: Vec<String> = self.term.lines.iter().rev().take(40).rev().map(|l| l.iter().map(|x| x.0.as_str()).collect()).collect();
+            env.push(format!("Terminal ({:?} environment, cwd {}), last lines:\n{}", self.term.distro, self.term.cwd_display(), tail.join("\n")));
+        }
+        if !env.is_empty() {
+            s.push_str("\n\n# What you can see in reverse-toolkit right now\n");
+            s.push_str(&env.join("\n\n"));
+        }
+        if know {
+            let idx = knowledge::index();
+            let mut budget = 4000usize;
+            let mut hits = Vec::new();
+            for h in idx.search(question, 6) {
+                if h.len() > budget {
+                    break;
+                }
+                budget -= h.len();
+                hits.push(format!("- {h}"));
+            }
+            if !hits.is_empty() {
+                s.push_str("\n\n# Reference material from this app (current; prefer it over memory when relevant)\n");
+                s.push_str(&hits.join("\n"));
+            }
+        }
+        s
+    }
+
     fn forget_clippy(&mut self, cx: &mut Context<Self>) {
+        self.clippy_used = 0;
         self.clippy_log.clear();
         self.clippy_input.clear();
         clippy::forget_history();
@@ -2027,15 +2141,14 @@ impl Toolkit {
         cx.notify();
     }
 
-    fn download_clippy_model(&mut self, cx: &mut Context<Self>) {
+    fn download_clippy_model(&mut self, model: usize, cx: &mut Context<Self>) {
         if self.clippy_busy {
             return;
         }
         self.clippy_busy = true;
-        let path = llm::model_dir()
-            .map(|d| d.join(llm::DEFAULT_MODEL_FILE).display().to_string())
-            .unwrap_or_else(|| "the app config directory".into());
-        self.clippy_status = format!("Preparing download (~808 MB) to {path} ...");
+        let (label, file, _, size) = llm::MODELS[model];
+        let path = llm::model_dir().map(|d| d.join(file).display().to_string()).unwrap_or_else(|| "the app config directory".into());
+        self.clippy_status = format!("Preparing download of Llama {label} ({size}) to {path} ...");
         let progress = llm::Progress::default();
         cx.notify();
 
@@ -2070,11 +2183,12 @@ impl Toolkit {
         }
 
         self._clippy_job = Some(cx.spawn(async move |this, cx| {
-            let res = cx.background_executor().spawn(async move { llm::download_default_tracked(&progress).and_then(|p| llm::Engine::load(&p)) }).await;
+            let res = cx.background_executor().spawn(async move { llm::download_tracked(model, &progress).and_then(|p| llm::Engine::load(&p)) }).await;
             this.update(cx, |this, cx| {
                 this.clippy_busy = false;
                 match res {
                     Ok(eng) => {
+                        llm::select(model);
                         this.clippy_engine = Some(Arc::new(eng));
                         this.clippy_model = None;
                         this.clippy_status = format!("Model ready at {path}. Clippy runs locally - ask away.");
@@ -2184,14 +2298,70 @@ impl Toolkit {
             (None, _) => clippy_mascot(self.clippy_busy).into_any_element(),
         };
 
-        let have_default = llm::resolve(None).is_ok();
-        let model = match self.clippy_model.as_deref() {
-            Some(p) => std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
-            None if have_default => "Llama 3.2 1B".into(),
-            None => "no model yet".into(),
+        let use_claude = self.settings.clippy_claude;
+        let installed = llm::installed();
+        let selected = llm::selected();
+        let model = if use_claude {
+            format!("Claude Opus 5.5 - via Anthropic API{}", if claude::credentials().is_none() { " (no key: type /key ...)" } else { "" })
+        } else {
+            let name = match self.clippy_model.as_deref() {
+                Some(p) => std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                None => selected.map(|i| format!("Llama {}", llm::MODELS[i].0)).unwrap_or_else(|| "no model yet".into()),
+            };
+            format!("{name} - on this device")
         };
+        // context bar: what the API / tokenizer reported, else ~4 characters per token
+        let window = if use_claude { claude::CONTEXT } else { llm::CONTEXT };
+        let estimate = ((llm::CLIPPY_SYSTEM.len() + 4000 + self.clippy_log.iter().map(|m| m.1.len()).sum::<usize>() + self.clippy_input.len()) / 4) as u64;
+        let used = self.clippy_used.max(estimate);
+        let pct = (used as f64 / window as f64 * 100.0).min(100.0);
+        let kfmt = |n: u64| if n >= 1_000_000 { format!("{:.1}M", n as f64 / 1e6) } else if n >= 1000 { format!("{:.1}K", n as f64 / 1e3) } else { n.to_string() };
+        let ctx_bar = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_xs()
+            .text_color(rgb(th().dim))
+            .child(format!("Context {} / {} tokens", kfmt(used), kfmt(window)))
+            .child(
+                div().w(px(140.)).h(px(6.)).rounded_full().bg(rgb(th().surface_hi)).child(
+                    div().h_full().rounded_full().w(px((140.0 * pct / 100.0).max(2.0) as f32)).bg(rgb(if pct > 80.0 { th().warn } else { th().accent })),
+                ),
+            )
+            .child(format!("{pct:.1}%"));
+        let chip = |id: &'static str, label: String, on: bool| {
+            button(id, label).text_xs().when(on, |b| b.bg(rgb(th().surface_hi)).text_color(rgb(th().text_hi))).when(!on, |b| b.text_color(rgb(th().dim)))
+        };
+        let mut env_row = div().flex().flex_wrap().items_center().gap_1().child(div().text_xs().text_color(rgb(th().dim)).child("Clippy sees:"));
+        let kn = knowledge::index();
+        let names = [
+            ("cl-env-os", "OS".to_string()),
+            ("cl-env-file", "Open file".to_string()),
+            ("cl-env-term", "Terminal".to_string()),
+            ("cl-env-know", format!("App knowledge ({} passages{})", kn.len(), kn.fetched.as_deref().map(|d| format!(", updated {}", d.trim())).unwrap_or_default())),
+        ];
+        for (i, (id, label)) in names.into_iter().enumerate() {
+            env_row = env_row.child(chip(id, label, self.clippy_env[i]).on_click(cx.listener(move |t, _, _, cx| {
+                t.clippy_env[i] = !t.clippy_env[i];
+                cx.notify();
+            })));
+        }
+        env_row = env_row.child(button("cl-know-refresh", "Refresh").text_xs().on_click(cx.listener(|t, _, _, cx| {
+            t.clippy_status = "Refreshing app knowledge from the repository...".into();
+            cx.notify();
+            t._clippy_job = Some(cx.spawn(async move |this, cx| {
+                let r = cx.background_executor().spawn(async { knowledge::refresh() }).await;
+                this.update(cx, |t, cx| {
+                    t.clippy_status = r.unwrap_or_else(|e| e);
+                    cx.notify();
+                })
+                .ok();
+            }));
+        })));
         let input_view = if self.clippy_input.is_empty() {
-            div().text_sm().text_color(rgb(th().dim)).child("| Ask Clippy anything...")
+            div().text_sm().text_color(rgb(th().dim)).child("| Ask Clippy anything...  (/key <api key> to connect Claude)")
+        } else if self.clippy_input.starts_with("/key ") {
+            div().text_sm().text_color(rgb(th().text_hi)).child(format!("/key {}|", "*".repeat(self.clippy_input.len().saturating_sub(5).min(40))))
         } else {
             let mut lines: Vec<String> = self.clippy_input.split('\n').map(str::to_string).collect();
             if let Some(last) = lines.last_mut() {
@@ -2226,6 +2396,7 @@ impl Toolkit {
                     ),
                 )
             })
+            .child(env_row)
             .child(div().min_h(px(40.)).max_h(px(160.)).overflow_hidden().child(input_view))
             .child(
                 div()
@@ -2233,8 +2404,18 @@ impl Toolkit {
                     .items_center()
                     .gap_2()
                     .child(button("clippy-attach", "+").on_click(cx.listener(|t, _, _, cx| t.attach_clippy(cx))))
+                    .child(chip("cl-local", "Local".into(), !use_claude).on_click(cx.listener(|t, _, _, cx| {
+                        t.settings.clippy_claude = false;
+                        t.settings.save();
+                        cx.notify();
+                    })))
+                    .child(chip("cl-claude", "Claude".into(), use_claude).on_click(cx.listener(|t, _, _, cx| {
+                        t.settings.clippy_claude = true;
+                        t.settings.save();
+                        cx.notify();
+                    })))
                     .child(div().flex_1())
-                    .child(div().text_xs().text_color(rgb(th().dim)).child(format!("{model} - on this device")))
+                    .child(div().text_xs().text_color(rgb(th().dim)).child(model))
                     .child(send),
             );
         let log_text: String = self.clippy_log.iter().map(|(u, t)| format!("{}: {t}", if *u { "You" } else { "Clippy" })).collect::<Vec<_>>().join("\n\n");
@@ -2254,7 +2435,13 @@ impl Toolkit {
                     .items_center()
                     .gap_3()
                     .child(div().text_lg().text_color(rgb(th().text_hi)).child("Clippy"))
-                    .child(div().text_xs().text_color(rgb(th().muted)).child("Runs on this device. Nothing leaves your machine; history is saved locally.")),
+                    .child(div().text_xs().text_color(rgb(th().muted)).child(if use_claude {
+                        "Answers come from Claude via the Anthropic API: your messages and the environment you allow are sent there. History is saved locally."
+                    } else {
+                        "Runs on this device. Nothing leaves your machine; history is saved locally."
+                    }))
+                    .child(div().flex_1())
+                    .child(ctx_bar),
             )
             .child(
                 // conversation on the left, Clippy standing at the bottom right above the chat box
@@ -2283,7 +2470,35 @@ impl Toolkit {
                             .flex_wrap()
                             .items_center()
                             .gap_2()
-                            .when(!have_default, |d| d.child(button("clippy-dl", "Download model (~0.8 GB)").on_click(cx.listener(|t, _, _, cx| t.download_clippy_model(cx)))))
+                            .children((0..llm::MODELS.len()).map(|i| {
+                                let (label, _, _, size) = llm::MODELS[i];
+                                let id = SharedString::from(format!("clippy-model-{i}"));
+                                if installed.contains(&i) {
+                                    button(id, format!("Llama {label}"))
+                                        .when(!use_claude && selected == Some(i) && self.clippy_model.is_none(), |b| b.bg(rgb(th().surface_hi)).text_color(rgb(th().text_hi)))
+                                        .on_click(cx.listener(move |t, _, _, cx| {
+                                            llm::select(i);
+                                            t.clippy_engine = None;
+                                            t.clippy_model = None;
+                                            t.settings.clippy_claude = false;
+                                            t.settings.save();
+                                            t.clippy_status = format!("Using Llama {} on this device.", llm::MODELS[i].0);
+                                            cx.notify();
+                                        }))
+                                } else {
+                                    button(id, format!("Download {label} ({size})")).on_click(cx.listener(move |t, _, _, cx| t.download_clippy_model(i, cx)))
+                                }
+                            }))
+                            .child(button("clippy-sound", if self.settings.clippy_sound { "Sound: on" } else { "Sound: off" }).on_click(cx.listener(|t, _, _, cx| {
+                                t.settings.clippy_sound = !t.settings.clippy_sound;
+                                t.settings.save();
+                                if !t.settings.clippy_sound {
+                                    if let Some(v) = t.clippy_voice.take() {
+                                        v.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    }
+                                }
+                                cx.notify();
+                            })))
                             .child(button("clippy-pick", "Load .gguf...").on_click(cx.listener(|t, _, _, cx| t.pick_clippy_model(cx))))
                             .when(!self.clippy_log.is_empty(), |d| {
                                 d.child(button("clippy-copy-all", "Copy chat").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(log_text.clone()))))
@@ -2648,5 +2863,20 @@ mod bundle_tests {
                 b.office.as_ref().and_then(|o| o.as_ref().ok()).map(|o| o.macros.len()).unwrap_or(0),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use gpui::{Keystroke, Modifiers};
+
+    #[test]
+    fn space_types_on_every_platform() {
+        let ks = |key: &str, ch: Option<&str>| Keystroke { modifiers: Modifiers::default(), key: key.into(), key_char: ch.map(Into::into) };
+        assert_eq!(super::typed(&ks("space", None)).as_deref(), Some(" "), "Windows: named key, no key_char");
+        assert_eq!(super::typed(&ks("space", Some(" "))).as_deref(), Some(" "), "Linux / macOS");
+        assert_eq!(super::typed(&ks("a", Some("a"))).as_deref(), Some("a"));
+        assert_eq!(super::typed(&ks("tab", Some("\t"))), None);
+        assert_eq!(super::typed(&ks("left", None)), None);
     }
 }

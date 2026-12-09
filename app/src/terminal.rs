@@ -203,6 +203,10 @@ impl Term {
         }
     }
 
+    pub fn cwd_display(&self) -> String {
+        self.short_cwd()
+    }
+
     fn short_cwd(&self) -> String {
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
         match home.as_ref().and_then(|h| self.cwd.strip_prefix(h).ok()) {

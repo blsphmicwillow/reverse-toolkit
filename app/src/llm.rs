@@ -40,6 +40,38 @@ of guessing. Keep answers concise unless asked for detail.";
 pub const DEFAULT_MODEL_URL: &str = "https://huggingface.co/unsloth/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf";
 pub const DEFAULT_TOKENIZER_URL: &str = "https://huggingface.co/unsloth/Llama-3.2-1B-Instruct/resolve/main/tokenizer.json";
 pub const DEFAULT_MODEL_FILE: &str = "Llama-3.2-1B-Instruct-Q4_K_M.gguf";
+
+/// Downloadable models, smallest first: (label, file, url, size). All are Llama 3.x
+/// instruct models and share the Llama 3 tokenizer, so one tokenizer.json serves them all.
+pub const MODELS: &[(&str, &str, &str, &str)] = &[
+    ("1B", DEFAULT_MODEL_FILE, DEFAULT_MODEL_URL, "0.8 GB"),
+    ("3B", "Llama-3.2-3B-Instruct-Q4_K_M.gguf", "https://huggingface.co/unsloth/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf", "2.0 GB"),
+    ("8B", "Llama-3.1-8B-Instruct-Q4_K_M.gguf", "https://huggingface.co/unsloth/Llama-3.1-8B-Instruct-GGUF/resolve/main/Llama-3.1-8B-Instruct-Q4_K_M.gguf", "4.9 GB"),
+];
+
+/// Llama 3.x context window, in tokens.
+pub const CONTEXT: u64 = 131_072;
+
+/// Which downloaded models exist, by index into MODELS.
+pub fn installed() -> Vec<usize> {
+    let Some(dir) = model_dir() else { return Vec::new() };
+    (0..MODELS.len()).filter(|&i| dir.join(MODELS[i].1).exists() && dir.join("tokenizer.json").exists()).collect()
+}
+
+/// The model the user picked (index into MODELS), if it is installed; else the largest
+/// installed one.
+pub fn selected() -> Option<usize> {
+    let have = installed();
+    let pick = model_dir().and_then(|d| std::fs::read_to_string(d.join("selected")).ok()).and_then(|f| MODELS.iter().position(|m| m.1 == f.trim()));
+    pick.filter(|i| have.contains(i)).or_else(|| have.last().copied())
+}
+
+pub fn select(i: usize) {
+    if let (Some(d), Some(m)) = (model_dir(), MODELS.get(i)) {
+        let _ = std::fs::create_dir_all(&d);
+        let _ = std::fs::write(d.join("selected"), m.1);
+    }
+}
 const MAX_NEW_TOKENS: usize = 512;
 
 /// `<config dir>/reverse-toolkit/models`.
@@ -68,12 +100,9 @@ pub fn resolve(explicit: Option<&str>) -> Result<Paths, String> {
         return Ok(Paths { gguf, tokenizer });
     }
     let dir = model_dir().ok_or("no config directory")?;
-    let gguf = dir.join(DEFAULT_MODEL_FILE);
-    let tokenizer = dir.join("tokenizer.json");
-    if gguf.exists() && tokenizer.exists() {
-        Ok(Paths { gguf, tokenizer })
-    } else {
-        Err("No local model yet. Pick a .gguf (with tokenizer.json beside it), or download the built-in Llama 3.2 1B.".into())
+    match selected() {
+        Some(i) => Ok(Paths { gguf: dir.join(MODELS[i].1), tokenizer: dir.join("tokenizer.json") }),
+        None => Err("No local model yet. Download one (1B, 3B or 8B), pick a .gguf with tokenizer.json beside it, or switch to Claude.".into()),
     }
 }
 
@@ -81,16 +110,17 @@ pub fn resolve(explicit: Option<&str>) -> Result<Paths, String> {
 /// live byte progress for the big model file into `progress` (the UI reads it on a
 /// timer). The tokenizer is tiny and downloaded first. Network is used only here,
 /// never during inference; afterwards Clippy is fully offline.
-pub fn download_default_tracked(progress: &Progress) -> Result<Paths, String> {
+pub fn download_tracked(model: usize, progress: &Progress) -> Result<Paths, String> {
+    let (_, file, url, _) = *MODELS.get(model).ok_or("unknown model")?;
     let dir = model_dir().ok_or("no config directory")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let gguf = dir.join(DEFAULT_MODEL_FILE);
+    let gguf = dir.join(file);
     let tokenizer = dir.join("tokenizer.json");
     if !tokenizer.exists() {
         fetch(DEFAULT_TOKENIZER_URL, &tokenizer, None)?;
     }
     if !gguf.exists() {
-        fetch(DEFAULT_MODEL_URL, &gguf, Some(progress))?;
+        fetch(url, &gguf, Some(progress))?;
     } else if gguf.metadata().map(|m| m.len()).unwrap_or(0) > 0 {
         // already present: report it as complete so the UI shows 100%
         let len = gguf.metadata().map(|m| m.len()).unwrap_or(0);
@@ -136,6 +166,7 @@ fn fetch(url: &str, dest: &Path, progress: Option<&Progress>) -> Result<(), Stri
 pub struct Live {
     pub text: Arc<std::sync::Mutex<String>>,
     pub stop: Arc<std::sync::atomic::AtomicBool>,
+    pub used: Arc<AtomicU64>, // tokens the conversation occupies after this reply
 }
 
 /// A loaded tokenizer bound to a GGUF path. Send + Sync, so it lives on the UI
@@ -162,13 +193,13 @@ impl Engine {
     /// want incremental decoding across turns.
     #[cfg(test)]
     pub fn reply(&self, history: &[(bool, String)]) -> Result<String, String> {
-        self.reply_live(history, &Live::default())
+        self.reply_live(CLIPPY_SYSTEM, history, &Live::default())
     }
 
     /// As `reply`, publishing the text into `live` as it is generated and stopping early
     /// when `live.stop` is set (the partial answer is kept).
-    pub fn reply_live(&self, history: &[(bool, String)], live: &Live) -> Result<String, String> {
-        let prompt = build_prompt(history);
+    pub fn reply_live(&self, system: &str, history: &[(bool, String)], live: &Live) -> Result<String, String> {
+        let prompt = build_prompt(system, history);
         let device = Device::Cpu;
         let mut file = std::fs::File::open(&self.gguf).map_err(|e| e.to_string())?;
         let content = gguf_file::Content::read(&mut file).map_err(|e| format!("bad GGUF: {e}"))?;
@@ -206,6 +237,7 @@ impl Engine {
             next = lp.sample(&logits).map_err(|e| e.to_string())?;
             pos += 1;
         }
+        live.used.store((tokens.len() + out.len()) as u64, Ordering::Relaxed);
         let text = self.tokenizer.decode(&out, true).map_err(|e| e.to_string())?;
         let text = text.trim().to_string();
         if stopped {
@@ -220,9 +252,9 @@ impl Engine {
 }
 
 /// Llama 3 chat template around the system persona and the turns so far.
-fn build_prompt(history: &[(bool, String)]) -> String {
+fn build_prompt(system: &str, history: &[(bool, String)]) -> String {
     let mut p = String::from("<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n");
-    p.push_str(CLIPPY_SYSTEM);
+    p.push_str(system);
     p.push_str("<|eot_id|>");
     for (is_user, text) in history {
         let role = if *is_user { "user" } else { "assistant" };
@@ -238,7 +270,7 @@ mod tests {
 
     #[test]
     fn prompt_has_persona_and_turns() {
-        let p = build_prompt(&[(true, "hi".into()), (false, "hello".into()), (true, "what is ELF?".into())]);
+        let p = build_prompt(CLIPPY_SYSTEM, &[(true, "hi".into()), (false, "hello".into()), (true, "what is ELF?".into())]);
         assert!(p.contains("You are Clippy, working as an AI assistant for a software engineer"));
         assert!(p.starts_with("<|begin_of_text|>"));
         assert!(p.contains("<|start_header_id|>user<|end_header_id|>\n\nhi<|eot_id|>"));
@@ -269,7 +301,7 @@ mod tests {
     #[test]
     #[ignore]
     fn generates_a_reply() {
-        let paths = download_default_tracked(&Progress::default()).expect("download");
+        let paths = download_tracked(0, &Progress::default()).expect("download");
         let engine = Engine::load(&paths).expect("load");
         let reply = engine
             .reply(&[(true, "In one sentence, what is an ELF header?".into())])

@@ -70,6 +70,88 @@ pub const IDLE_REEL: &[&str] = &["Idle1_1", "IdleFingerTap", "IdleSideToSide", "
 /// While a reply is generating.
 pub const BUSY_REEL: &[&str] = &["Thinking", "Processing", "Writing"];
 
+// --- Sounds: Clippy's original effects (from clippy.js), cued to animation frames ---
+
+const SOUND_CUES: &str = include_str!("../assets/clippy/sound_cues.json");
+const SOUNDS: [&[u8]; 15] = [
+    include_bytes!("../assets/clippy/sounds/1.ogg"),
+    include_bytes!("../assets/clippy/sounds/2.ogg"),
+    include_bytes!("../assets/clippy/sounds/3.ogg"),
+    include_bytes!("../assets/clippy/sounds/4.ogg"),
+    include_bytes!("../assets/clippy/sounds/5.ogg"),
+    include_bytes!("../assets/clippy/sounds/6.ogg"),
+    include_bytes!("../assets/clippy/sounds/7.ogg"),
+    include_bytes!("../assets/clippy/sounds/8.ogg"),
+    include_bytes!("../assets/clippy/sounds/9.ogg"),
+    include_bytes!("../assets/clippy/sounds/10.ogg"),
+    include_bytes!("../assets/clippy/sounds/11.ogg"),
+    include_bytes!("../assets/clippy/sounds/12.ogg"),
+    include_bytes!("../assets/clippy/sounds/13.ogg"),
+    include_bytes!("../assets/clippy/sounds/14.ogg"),
+    include_bytes!("../assets/clippy/sounds/15.ogg"),
+];
+
+/// When each sound fires (ms from the start of the reel) and the reel's total length,
+/// using the same frame durations `reel` encodes into the GIF.
+pub fn reel_timeline(names: &[&str]) -> (Vec<(u64, usize)>, u64) {
+    let anims: serde_json::Value = serde_json::from_str(ANIMS_JSON).unwrap_or_default();
+    let cues: serde_json::Value = serde_json::from_str(SOUND_CUES).unwrap_or_default();
+    let (mut out, mut t) = (Vec::new(), 0u64);
+    for name in names {
+        let Some(frames) = anims.as_array().into_iter().flatten().find(|a| a["Name"] == *name).and_then(|a| a["Frames"].as_array()) else { continue };
+        let starts: Vec<u64> = frames.iter().scan(t, |acc, f| {
+            let at = *acc;
+            *acc += f["Duration"].as_u64().unwrap_or(100).max(10);
+            Some(at)
+        }).collect();
+        for c in cues[*name].as_array().into_iter().flatten() {
+            if let (Some(i), Some(id)) = (c[0].as_u64(), c[1].as_u64()) {
+                if let Some(at) = starts.get(i as usize) {
+                    out.push((*at, id as usize));
+                }
+            }
+        }
+        t += frames.iter().map(|f| f["Duration"].as_u64().unwrap_or(100).max(10)).sum::<u64>();
+    }
+    (out, t)
+}
+
+/// Play a reel's sounds on a loop, in step with its animation, until the returned flag
+/// is set. Silently does nothing when there is no audio device.
+pub fn speak(names: &'static [&'static str]) -> Arc<std::sync::atomic::AtomicBool> {
+    use std::sync::atomic::Ordering;
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = stop.clone();
+    std::thread::spawn(move || {
+        let (cues, len) = reel_timeline(names);
+        if cues.is_empty() || len == 0 {
+            return;
+        }
+        let Ok(mut sink) = rodio::DeviceSinkBuilder::open_default_sink() else { return };
+        sink.log_on_drop(false);
+        let start = std::time::Instant::now();
+        let mut lap = 0u64;
+        'outer: loop {
+            for &(at, id) in &cues {
+                let due = std::time::Duration::from_millis(lap * len + at);
+                while start.elapsed() < due {
+                    if flag.load(Ordering::Relaxed) {
+                        break 'outer;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                if let Some(bytes) = id.checked_sub(1).and_then(|i| SOUNDS.get(i)) {
+                    if let Ok(src) = rodio::Decoder::new(std::io::Cursor::new(*bytes)) {
+                        sink.mixer().add(src);
+                    }
+                }
+            }
+            lap += 1;
+        }
+    });
+    stop
+}
+
 // --- Conversation history, saved on this device only ---
 
 /// `<config dir>/reverse-toolkit/clippy_history.json`. Local, never uploaded.
@@ -130,5 +212,13 @@ mod tests {
             assert!(animation(name).is_some(), "missing animation {name}");
         }
         assert!(reel(IDLE_REEL).is_some() && reel(BUSY_REEL).is_some());
+        // the busy reel is voiced, cues fall inside it, and every sound decodes
+        let (cues, len) = reel_timeline(BUSY_REEL);
+        assert!(!cues.is_empty() && cues.iter().all(|c| c.0 < len && (1..=15).contains(&c.1)), "{cues:?} {len}");
+        assert!(reel_timeline(IDLE_REEL).0.is_empty(), "idle stays silent");
+        for b in SOUNDS {
+            let n = match rodio::Decoder::new(std::io::Cursor::new(b)) { Ok(d) => d.count(), Err(e) => panic!("decode: {e}") };
+            assert!(n > 300, "sound decodes to samples: {n}"); // the shortest cue is a 40 ms click
+        }
     }
 }

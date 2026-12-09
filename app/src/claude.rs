@@ -1,0 +1,225 @@
+//! Claude connector: Clippy can answer through the Anthropic Messages API instead of the
+//! local model. Replies stream over server-sent events into the same `Live` slot the
+//! local engine uses, and the token usage the API reports feeds the context bar.
+//! Credentials: ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN from the environment, else a key
+//! the user saved with `/key` in Clippy (stored in the app's config directory, owner-only).
+
+use crate::llm::Live;
+use serde_json::{json, Value};
+use std::io::BufRead;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+
+pub const MODEL: &str = "claude-opus-5-5";
+/// Claude Opus 5.5 context window, in tokens.
+pub const CONTEXT: u64 = 1_000_000;
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+fn key_path() -> Option<PathBuf> {
+    crate::settings::config_path().map(|p| p.with_file_name("claude_key"))
+}
+
+/// (header, value) to authenticate with, if any credential is available.
+pub fn credentials() -> Option<(&'static str, String)> {
+    if let Some(k) = env("ANTHROPIC_API_KEY") {
+        return Some(("x-api-key", k));
+    }
+    if let Some(t) = env("ANTHROPIC_AUTH_TOKEN") {
+        return Some(("Authorization", format!("Bearer {t}")));
+    }
+    let k = key_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|k| k.trim().to_string()).filter(|k| !k.is_empty())?;
+    Some(("x-api-key", k))
+}
+
+/// Save a key the user typed. Written owner-read/write only on Unix.
+pub fn save_key(key: &str) -> Result<(), String> {
+    let key = key.trim();
+    if key.len() < 20 || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("that does not look like an API key".into());
+    }
+    let p = key_path().ok_or("no config directory")?;
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&p).map_err(|e| e.to_string())?;
+        f.write_all(key.as_bytes()).map_err(|e| e.to_string())
+    }
+    #[cfg(not(unix))]
+    std::fs::write(&p, key).map_err(|e| e.to_string())
+}
+
+pub fn forget_key() {
+    if let Some(p) = key_path() {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// Messages API request for a Clippy conversation (`history` is (is_user, text)).
+/// Consecutive turns of the same role are merged, and the list starts with a user turn,
+/// as the API requires.
+pub fn request(system: &str, history: &[(bool, String)]) -> Value {
+    let mut msgs: Vec<(bool, String)> = Vec::new();
+    for (user, text) in history {
+        match msgs.last_mut() {
+            Some((u, t)) if u == user => {
+                t.push_str("\n\n");
+                t.push_str(text);
+            }
+            _ => msgs.push((*user, text.clone())),
+        }
+    }
+    while msgs.first().is_some_and(|m| !m.0) {
+        msgs.remove(0);
+    }
+    let messages: Vec<Value> = msgs.iter().map(|(u, t)| json!({"role": if *u { "user" } else { "assistant" }, "content": t})).collect();
+    json!({
+        "model": MODEL,
+        "max_tokens": 16000,
+        "stream": true,
+        "output_config": {"effort": "medium"},
+        "fallbacks": "default",
+        "system": system,
+        "messages": messages,
+    })
+}
+
+#[derive(Default, Debug, PartialEq)]
+pub struct Stream {
+    pub text: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub stop_reason: String,
+    pub error: Option<String>,
+}
+
+impl Stream {
+    /// Apply one SSE `data:` payload. Thinking and other non-text blocks are ignored.
+    pub fn apply(&mut self, data: &str) {
+        let Ok(v) = serde_json::from_str::<Value>(data) else { return };
+        match v["type"].as_str() {
+            Some("message_start") => {
+                let u = &v["message"]["usage"];
+                self.input_tokens = u["input_tokens"].as_u64().unwrap_or(0) + u["cache_read_input_tokens"].as_u64().unwrap_or(0) + u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+            }
+            Some("content_block_delta") if v["delta"]["type"] == "text_delta" => self.text.push_str(v["delta"]["text"].as_str().unwrap_or("")),
+            Some("message_delta") => {
+                if let Some(r) = v["delta"]["stop_reason"].as_str() {
+                    self.stop_reason = r.to_string();
+                }
+                if let Some(o) = v["usage"]["output_tokens"].as_u64() {
+                    self.output_tokens = o;
+                }
+            }
+            Some("error") => self.error = Some(v["error"]["message"].as_str().unwrap_or("stream error").to_string()),
+            _ => {}
+        }
+    }
+}
+
+/// Stream a reply into `live`. Blocking; run off the UI thread. Sets `live.used` to the
+/// tokens the conversation now occupies.
+pub fn reply_live(system: &str, history: &[(bool, String)], live: &Live) -> Result<String, String> {
+    let (header, value) = credentials().ok_or("no Claude API key. Type /key followed by your key, or set ANTHROPIC_API_KEY.")?;
+    let body = request(system, history);
+    let mut resp = crate::net::Client::new(None)
+        .run(|a| {
+            a.post("https://api.anthropic.com/v1/messages")
+                .config()
+                .http_status_as_error(false)
+                .build()
+                .header("anthropic-version", "2026-10-21")
+                .header("anthropic-beta", "server-side-fallback-2026-07-01")
+                .header("content-type", "application/json")
+                .header(header, &value)
+                .send_json(&body)
+        })
+        .map_err(|e| format!("Claude request failed: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let v: Value = resp.body_mut().read_json().unwrap_or_default();
+        return Err(format!("Claude API {}: {}", status.as_u16(), v["error"]["message"].as_str().unwrap_or("unknown error")));
+    }
+    let mut s = Stream::default();
+    let mut stopped = false;
+    let reader = std::io::BufReader::new(resp.body_mut().with_config().limit(64 << 20).reader());
+    for line in reader.lines() {
+        let line = line.map_err(|e| format!("stream interrupted: {e}"))?;
+        if let Some(data) = line.strip_prefix("data:") {
+            s.apply(data.trim());
+            if let Ok(mut slot) = live.text.lock() {
+                slot.clone_from(&s.text);
+            }
+        }
+        if live.stop.load(Ordering::Relaxed) {
+            stopped = true;
+            break;
+        }
+    }
+    live.used.store(s.input_tokens + s.output_tokens, Ordering::Relaxed);
+    if let Some(e) = s.error {
+        return Err(format!("Claude: {e}"));
+    }
+    let text = s.text.trim().to_string();
+    if stopped {
+        return if text.is_empty() { Err("Stopped.".into()) } else { Ok(format!("{text} [stopped]")) };
+    }
+    if s.stop_reason == "refusal" && text.is_empty() {
+        return Err("Claude declined to answer this.".into());
+    }
+    if text.is_empty() {
+        Err("Claude returned no text".into())
+    } else {
+        Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_a_valid_request() {
+        let h = vec![(false, "hi, I'm Clippy".into()), (true, "a".into()), (true, "b".into()), (false, "c".into()), (true, "d".into())];
+        let r = request("sys", &h);
+        let m = r["messages"].as_array().unwrap();
+        assert_eq!(m.len(), 3, "leading assistant dropped, user turns merged");
+        assert_eq!(m[0]["role"], "user");
+        assert_eq!(m[0]["content"], "a\n\nb");
+        assert_eq!(m[2]["content"], "d");
+        assert_eq!(r["model"], MODEL);
+        assert_eq!(r["stream"], true);
+        assert!(r.get("thinking").is_none() && r.get("temperature").is_none());
+    }
+
+    #[test]
+    fn parses_the_event_stream() {
+        let mut s = Stream::default();
+        for d in [
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":120,"cache_read_input_tokens":30}}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}}"#,
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hel"}}"#,
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"lo"}}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}"#,
+            "not json",
+        ] {
+            s.apply(d);
+        }
+        assert_eq!(s, Stream { text: "Hello".into(), input_tokens: 150, output_tokens: 7, stop_reason: "end_turn".into(), error: None });
+        let mut e = Stream::default();
+        e.apply(r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#);
+        assert_eq!(e.error.as_deref(), Some("Overloaded"));
+    }
+
+    #[test]
+    fn rejects_junk_keys() {
+        assert!(save_key("short").is_err());
+        assert!(save_key("sk-ant-has a space in it but long enough").is_err());
+    }
+}

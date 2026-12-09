@@ -170,3 +170,27 @@ naabu, whatweb / wafw00f / webtech / wig, sslscan / testssl / sslyze, gobuster /
 ffuf / feroxbuster / dirsearch, whois / dnsrecon / dnsenum. Limits: line based, not a
 VT100 emulator, so vim, htop, less and programs that wait for keyboard input do not work;
 the newest 1500 lines are drawn (5000 kept).
+
+## Clippy: Claude connector, context, environment, knowledge, models, sounds
+
+- Claude connector (`claude.rs`): Clippy can answer through the Anthropic Messages API
+  (Claude Opus 5.5, streamed over server-sent events) instead of the local model. Key from
+  ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN, or `/key <key>` in the chat (saved owner-only
+  in the config directory; `/forget-key` removes it). GitReverse uses the same credentials.
+- Context bar: tokens in use against the window (1M for Claude, 128K for Llama 3.x), from
+  the API's or tokenizer's own count after each reply, estimated before.
+- Environment: chips choose what Clippy is shown: host OS, the open file and its analysis,
+  the terminal session, and app knowledge.
+- App knowledge (`knowledge.rs`): README, this audit, the catalogue and the BlackArch tracker
+  (now with descriptions) are indexed for BM25 search; the best passages for each question
+  go into the prompt. Refreshed from the repository's main branch on every update check
+  (and by a Refresh button), so it stays current between releases. This is retrieval, not
+  weight training: the model reads the material at answer time. A 1B model still misreads
+  it sometimes; the 3B / 8B models or Claude use it far more reliably.
+- Local models: Llama 3.2 1B (0.8 GB), Llama 3.2 3B (2.0 GB), Llama 3.1 8B (4.9 GB), one
+  shared tokenizer; download or switch from Clippy.
+- Sounds: Clippy's original effects (clippy.js), cued to the frames of the thinking /
+  processing / writing animation and played while a reply generates (rodio). Idle is
+  silent, as in the original. Sound on/off is remembered.
+- Windows: Space now types in every input (GPUI on Windows reports it as a named key with no
+  character).

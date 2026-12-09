@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-const MODEL: &str = "claude-opus-5-5";
+use crate::claude::MODEL;
 const README_LIMIT: usize = 12_000;
 const TREE_LIMIT: usize = 300;
 
@@ -166,11 +166,7 @@ dependencies and build system, interfaces (CLI/API/UI), and how to verify it wor
 in plain prose with short lists where useful. No preamble.";
 
 fn claude(r: &Repo) -> Result<String, String> {
-    let auth = match (env("ANTHROPIC_API_KEY"), env("ANTHROPIC_AUTH_TOKEN")) {
-        (Some(k), _) => ("x-api-key", k),
-        (None, Some(t)) => ("Authorization", format!("Bearer {t}")),
-        (None, None) => return Err("no credentials".into()),
-    };
+    let auth = crate::claude::credentials().ok_or("no credentials")?;
     let body = json!({
         "model": MODEL,
         "max_tokens": 16000,

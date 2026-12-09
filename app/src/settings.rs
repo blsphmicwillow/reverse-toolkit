@@ -7,11 +7,13 @@ use std::path::PathBuf;
 pub struct Settings {
     pub theme: u8,   // crate::theme id
     pub accent: u32, // crate::theme accent
+    pub clippy_claude: bool, // Clippy answers through the Claude API instead of the local model
+    pub clippy_sound: bool,  // play Clippy's sound effects
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: crate::theme::DEFAULT_ID, accent: crate::theme::DEFAULT.accent }
+        Settings { theme: crate::theme::DEFAULT_ID, accent: crate::theme::DEFAULT.accent, clippy_claude: false, clippy_sound: true }
     }
 }
 
@@ -38,6 +40,12 @@ impl Settings {
         if let Some(a) = v.get("accent").and_then(|x| x.as_u64()) {
             s.accent = a as u32;
         }
+        if let Some(b) = v.get("clippy_claude").and_then(|x| x.as_bool()) {
+            s.clippy_claude = b;
+        }
+        if let Some(b) = v.get("clippy_sound").and_then(|x| x.as_bool()) {
+            s.clippy_sound = b;
+        }
         s
     }
 
@@ -47,7 +55,7 @@ impl Settings {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let v = serde_json::json!({ "theme": self.theme, "accent": self.accent });
+        let v = serde_json::json!({ "theme": self.theme, "accent": self.accent, "clippy_claude": self.clippy_claude, "clippy_sound": self.clippy_sound });
         let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
     }
 }
