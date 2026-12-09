@@ -17,6 +17,7 @@ mod ioc;
 mod clippy;
 mod llm;
 mod recon;
+mod threatintel;
 mod office;
 mod pcap;
 mod reverse;
@@ -60,7 +61,7 @@ fn tab_for(engine: Engine) -> Option<Tab> {
         Engine::Indicators => Tab::Indicators,
         Engine::Packets => Tab::Packets,
         Engine::Archive => Tab::Archive,
-        Engine::Chef | Engine::Crack | Engine::Crypto | Engine::Exploit | Engine::Recon => return None,
+        Engine::Chef | Engine::Crack | Engine::Crypto | Engine::Exploit | Engine::Recon | Engine::ThreatIntel => return None,
     })
 }
 
@@ -172,6 +173,7 @@ enum View {
     Crypto,
     Exploit,
     Recon,
+    ThreatIntel,
     Coverage,
     Updates,
     Settings,
@@ -195,6 +197,10 @@ struct Toolkit {
     recon_out: Option<Vec<String>>,
     recon_busy: bool,
     _recon_job: Option<Task<()>>,
+    ti_input: String,
+    ti_out: Option<Vec<String>>,
+    ti_busy: bool,
+    _ti_job: Option<Task<()>>,
     crypto_input: String,
     crypto_out: Option<Vec<String>>,
     func_sel: usize,
@@ -290,6 +296,10 @@ impl Toolkit {
             recon_out: None,
             recon_busy: false,
             _recon_job: None,
+            ti_input: String::new(),
+            ti_out: None,
+            ti_busy: false,
+            _ti_job: None,
             crypto_input: String::new(),
             crypto_out: None,
             func_sel: 0,
@@ -395,6 +405,29 @@ impl Toolkit {
         }));
     }
 
+    fn start_ti(&mut self, cx: &mut Context<Self>) {
+        if self.ti_busy {
+            return;
+        }
+        let query = self.ti_input.trim().to_string();
+        if query.is_empty() {
+            self.ti_out = Some(vec!["Enter a CVE id or an IPv4 first.".into()]);
+            return cx.notify();
+        }
+        self.ti_busy = true;
+        self.ti_out = Some(vec![format!("Querying live threat-intel feeds for {query}...")]);
+        cx.notify();
+        self._ti_job = Some(cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { threatintel::lookup(&query) }).await;
+            this.update(cx, |this, cx| {
+                this.ti_busy = false;
+                this.ti_out = Some(res.lines);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn start_crack(&mut self, cx: &mut Context<Self>) {
         let target = self.crack_input.trim().to_string();
         if target.is_empty() {
@@ -427,6 +460,7 @@ impl Toolkit {
             View::Crypto => Some(&mut self.crypto_input),
             View::Exploit => Some(&mut self.ex_input),
             View::Recon => Some(&mut self.recon_input),
+            View::ThreatIntel => Some(&mut self.ti_input),
             View::Clippy => Some(&mut self.clippy_input),
             _ => None,
         };
@@ -450,8 +484,9 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Crypto) => return self.solve_crypto(cx),
             "enter" if matches!(self.view, View::Clippy) => return self.send_clippy(cx),
             "enter" if matches!(self.view, View::Recon) => return self.start_recon(cx),
+            "enter" if matches!(self.view, View::ThreatIntel) => return self.start_ti(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::Coverage | View::Clippy) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::ThreatIntel | View::Coverage | View::Clippy) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -480,6 +515,7 @@ impl Toolkit {
             ("RSA crypto", "nav-crypto"),
             ("Exploit kit", "nav-exploit"),
             ("Recon (live)", "nav-recon"),
+            ("Threat intel (live)", "nav-ti"),
             ("Clippy (AI)", "nav-clippy"),
             ("Engine coverage", "nav-cov"),
             ("Check updates", "nav-upd"),
@@ -492,6 +528,7 @@ impl Toolkit {
                 "nav-crypto" => this.go(View::Crypto, cx),
                 "nav-exploit" => this.go(View::Exploit, cx),
                 "nav-recon" => this.go(View::Recon, cx),
+                "nav-ti" => this.go(View::ThreatIntel, cx),
                 "nav-clippy" => this.go(View::Clippy, cx),
                 "nav-cov" => this.go(View::Coverage, cx),
                 "nav-upd" => this.check_updates(true, cx),
@@ -571,6 +608,7 @@ impl Toolkit {
                             Some(Engine::Crypto) => this.go(View::Crypto, cx),
                             Some(Engine::Exploit) => this.go(View::Exploit, cx),
                             Some(Engine::Recon) => this.go(View::Recon, cx),
+                            Some(Engine::ThreatIntel) => this.go(View::ThreatIntel, cx),
                                                             Some(e) => match tab_for(e) {
                                 Some(tab) if this.file.is_some() => this.analyze_file(tab, cx),
                                 Some(tab) => {
@@ -1102,6 +1140,26 @@ impl Toolkit {
             .into_any_element()
     }
 
+    fn render_ti(&self, cx: &mut Context<Self>) -> AnyElement {
+        let run_label = if self.ti_busy { "Querying..." } else { "Look up (Enter)" };
+        div()
+            .id("ti")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().child(self.back(cx)).child(button("run-ti", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_ti(cx)))))
+            .child(div().text_lg().child("Live threat intel (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child("Keyless public feeds: a CVE id is checked against the CISA Known Exploited Vulnerabilities catalog; an IPv4 is checked against the abuse.ch Feodo Tracker botnet-C2 blocklist."))
+            .child(heading("CVE id or IPv4 - type or Ctrl+V, then Enter"))
+            .child(mono_block(vec![format!("{}|", self.ti_input)]))
+            .when_some(self.ti_out.clone(), |d, o| d.child(heading("Result")).child(mono_block(o)))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Fetches live feeds from cisa.gov and abuse.ch. The indicator is matched locally against the downloaded feed."))
+            .into_any_element()
+    }
+
     fn check_updates(&mut self, open: bool, cx: &mut Context<Self>) {
         self.upd_msg = None;
         self.updates = None;
@@ -1415,17 +1473,52 @@ impl Toolkit {
             return;
         }
         self.clippy_busy = true;
-        self.clippy_status = "Downloading Llama 3.2 1B (~0.8 GB), one time; then fully offline...".into();
+        let path = llm::model_dir()
+            .map(|d| d.join(llm::DEFAULT_MODEL_FILE).display().to_string())
+            .unwrap_or_else(|| "the app config directory".into());
+        self.clippy_status = format!("Preparing download (~808 MB) to {path} ...");
+        let progress = llm::Progress::default();
         cx.notify();
+
+        // Live progress ticker: detached, reads the shared counter every 300ms and
+        // stops itself once the download clears clippy_busy.
+        {
+            let path = path.clone();
+            let progress = progress.clone();
+            cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        if !this.clippy_busy {
+                            return false;
+                        }
+                        let (done, total) = progress.snapshot();
+                        let mb = |b: u64| b / 1_048_576;
+                        this.clippy_status = if total > 0 {
+                            format!("Downloading to {path}: {} / {} MB ({}%)", mb(done), mb(total), done * 100 / total)
+                        } else {
+                            format!("Downloading to {path}: {} MB...", mb(done))
+                        };
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            })
+            .detach();
+        }
+
         self._clippy_job = Some(cx.spawn(async move |this, cx| {
-            let res = cx.background_executor().spawn(async move { llm::download_default().and_then(|p| llm::Engine::load(&p)) }).await;
+            let res = cx.background_executor().spawn(async move { llm::download_default_tracked(&progress).and_then(|p| llm::Engine::load(&p)) }).await;
             this.update(cx, |this, cx| {
                 this.clippy_busy = false;
                 match res {
                     Ok(eng) => {
                         this.clippy_engine = Some(Arc::new(eng));
                         this.clippy_model = None;
-                        this.clippy_status = "Model ready. Ask Clippy anything.".into();
+                        this.clippy_status = format!("Model ready at {path}. Clippy runs locally - ask away.");
                     }
                     Err(e) => this.clippy_status = format!("Download failed: {e}"),
                 }
@@ -1743,6 +1836,7 @@ impl Render for Toolkit {
             View::Crypto => self.render_crypto(cx),
             View::Exploit => self.render_exploit(cx),
             View::Recon => self.render_recon(cx),
+            View::ThreatIntel => self.render_ti(cx),
             View::Coverage => self.render_coverage(cx),
             View::Updates => self.render_updates(cx),
             View::Settings => self.render_settings(cx),

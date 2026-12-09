@@ -9,8 +9,24 @@ use candle_core::quantized::gguf_file;
 use candle_core::{Device, Tensor};
 use candle_transformers::generation::LogitsProcessor;
 use candle_transformers::models::quantized_llama::ModelWeights;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use tokenizers::Tokenizer;
+
+/// Live download progress, shared between the download thread and the UI.
+#[derive(Clone, Default)]
+pub struct Progress {
+    pub done: Arc<AtomicU64>,  // bytes written so far
+    pub total: Arc<AtomicU64>, // content-length, 0 until known
+}
+
+impl Progress {
+    pub fn snapshot(&self) -> (u64, u64) {
+        (self.done.load(Ordering::Relaxed), self.total.load(Ordering::Relaxed))
+    }
+}
 
 /// Clippy's persona, tuned for this app.
 pub const CLIPPY_SYSTEM: &str = "You are Clippy, the paperclip assistant, reborn inside reverse-toolkit \
@@ -59,30 +75,55 @@ pub fn resolve(explicit: Option<&str>) -> Result<Paths, String> {
     }
 }
 
-/// One-time download of the built-in model + tokenizer into `model_dir`. Network is
-/// used only here, never during inference; afterwards Clippy is fully offline.
-pub fn download_default() -> Result<Paths, String> {
+/// One-time download of the built-in model + tokenizer into `model_dir`, reporting
+/// live byte progress for the big model file into `progress` (the UI reads it on a
+/// timer). The tokenizer is tiny and downloaded first. Network is used only here,
+/// never during inference; afterwards Clippy is fully offline.
+pub fn download_default_tracked(progress: &Progress) -> Result<Paths, String> {
     let dir = model_dir().ok_or("no config directory")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let gguf = dir.join(DEFAULT_MODEL_FILE);
     let tokenizer = dir.join("tokenizer.json");
     if !tokenizer.exists() {
-        fetch(DEFAULT_TOKENIZER_URL, &tokenizer)?;
+        fetch(DEFAULT_TOKENIZER_URL, &tokenizer, None)?;
     }
     if !gguf.exists() {
-        fetch(DEFAULT_MODEL_URL, &gguf)?;
+        fetch(DEFAULT_MODEL_URL, &gguf, Some(progress))?;
+    } else if gguf.metadata().map(|m| m.len()).unwrap_or(0) > 0 {
+        // already present: report it as complete so the UI shows 100%
+        let len = gguf.metadata().map(|m| m.len()).unwrap_or(0);
+        progress.total.store(len, Ordering::Relaxed);
+        progress.done.store(len, Ordering::Relaxed);
     }
     Ok(Paths { gguf, tokenizer })
 }
 
-/// Stream a URL to a file (via a .part temp so a half-download is never mistaken
-/// for a complete model). Used only for the optional model download.
-fn fetch(url: &str, dest: &Path) -> Result<(), String> {
+/// Stream a URL to a file in chunks (via a .part temp so a half-download is never
+/// mistaken for a complete model). ureq follows HuggingFace's redirect to the CDN.
+/// When `progress` is given, Content-Length seeds `total` and each chunk bumps `done`.
+fn fetch(url: &str, dest: &Path, progress: Option<&Progress>) -> Result<(), String> {
     let tmp = dest.with_extension("part");
     let resp = ureq::get(url).header("User-Agent", "reverse-toolkit").call().map_err(|e| format!("download failed: {e}"))?;
+    if let Some(p) = progress {
+        if let Some(len) = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok()) {
+            p.total.store(len, Ordering::Relaxed);
+            p.done.store(0, Ordering::Relaxed);
+        }
+    }
     let mut reader = resp.into_body().into_reader();
     let mut out = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-    std::io::copy(&mut reader, &mut out).map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        if let Some(p) = progress {
+            p.done.fetch_add(n as u64, Ordering::Relaxed);
+        }
+    }
+    out.flush().map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, dest).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -188,7 +229,7 @@ mod tests {
     #[test]
     #[ignore]
     fn generates_a_reply() {
-        let paths = download_default().expect("download");
+        let paths = download_default_tracked(&Progress::default()).expect("download");
         let engine = Engine::load(&paths).expect("load");
         let reply = engine
             .reply(&[(true, "In one sentence, what is an ELF header?".into())])

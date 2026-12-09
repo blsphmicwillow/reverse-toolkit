@@ -21,6 +21,7 @@ pub enum Engine {
     Crypto,
     Exploit,
     Recon,
+    ThreatIntel,
 }
 
 impl Engine {
@@ -44,6 +45,7 @@ impl Engine {
             Engine::Crypto => "RSA crypto attacks",
             Engine::Exploit => "Exploit kit",
             Engine::Recon => "Recon (live DNS/HTTP)",
+            Engine::ThreatIntel => "Threat intel (live feeds)",
         }
     }
 }
@@ -85,7 +87,8 @@ pub fn engine_for(cat: &str, name: &str) -> Option<Engine> {
         "Mobile Verification Toolkit" | "libimobiledevice" | "OWASP MASTG" => Archive,
         "FLOSS" => Strings,
         "Gitleaks" | "Trivy" | "Grype" | "Syft" | "Checkov" | "Prowler" | "ScoutSuite" | "Kubescape" | "Kube-bench" => Secrets,
-        "Chainsaw" | "Hayabusa" | "MISP" | "OpenCTI" | "Wazuh" | "Osquery" | "Falco" | "CrowdSec" | "ClamAV" => Indicators,
+        "MISP" | "OpenCTI" => ThreatIntel,
+        "Chainsaw" | "Hayabusa" | "Wazuh" | "Osquery" | "Falco" | "CrowdSec" | "ClamAV" => Indicators,
         _ => match cat {
             "Reverse engineering" => Functions,
             "Pentest frameworks" => Exploit,
@@ -183,6 +186,7 @@ mod tests {
             Engine::Crypto,
             Engine::Exploit,
             Engine::Recon,
+            Engine::ThreatIntel,
         ] {
             assert!(all.iter().any(|t| t.engine == Some(e)), "no catalog row maps to {}", e.label());
         }

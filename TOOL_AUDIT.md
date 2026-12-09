@@ -63,11 +63,13 @@ tool's full scope; PROXY = a reasonable native stand-in, not the same capability
   input generation against a target harness. The app has no fuzzing loop; these rows map
   to the exploit-dev primitives only. This is the weakest match in the catalog.
 
-## 11. Blue team and threat intel -> Indicators
-- Offline indicator extraction. **PARTIAL**.
-- Mismatch: MISP/OpenCTI pull LIVE threat-intel feeds; Wazuh/Osquery/Falco are host
-  agents. None fetch feeds or run as agents. Candidate for a future networked feature
-  (a feed fetch, like Recon added for OSINT).
+## 11. Blue team and threat intel -> ThreatIntel (live) + Indicators   [COMPLETED THIS PASS]
+- NEW engine `threatintel.rs`: MISP and OpenCTI now map to live, keyless feeds - a CVE
+  id is checked against the CISA Known Exploited Vulnerabilities catalog; an IPv4 is
+  checked against the abuse.ch Feodo Tracker botnet-C2 blocklist. **FULL** for those two
+  feeds (verified live against Log4Shell CVE-2021-44228 and a clean IP).
+- Wazuh/Osquery/Falco/CrowdSec/ClamAV/Chainsaw/Hayabusa stay on Indicators (host agents
+  and log tools - not feed lookups). Adding more feeds (OTX, ThreatFox) is incremental.
 
 ## 12. Cloud and containers -> Secrets
 - File-based secret scanning (Gitleaks-style). **PARTIAL**.
@@ -78,18 +80,20 @@ tool's full scope; PROXY = a reasonable native stand-in, not the same capability
 - Plain links, no engine. **Correct by design** - these are references, not tools.
 
 ## Networking status (the "make the app access the network" ask)
-Already networked: GitReverse (GitHub API), update check, Clippy model download, and
-**Recon (new)**. The remaining network-shaped gaps, in priority order, are:
-1. Threat-intel feed fetch (MISP/OTX-style) for category 11.
+Already networked: GitReverse (GitHub API), update check, Clippy model download,
+**Recon** (DNS/HTTP), and **Threat intel** (CISA KEV + abuse.ch Feodo). The remaining
+network-shaped gaps, in priority order, are:
+1. More threat-intel feeds (AlienVault OTX, abuse.ch ThreatFox/URLhaus) - incremental.
 2. Live cloud posture checks for category 12 (needs user cloud credentials - sensitive).
 3. Live packet capture for category 4 (needs elevated privileges).
 Items 2 and 3 carry credential/privilege requirements, so they are deliberately not
-auto-enabled. Item 1 is the natural next keyless networked engine.
+auto-enabled.
 
 ## Bottom line
 The offline analysis engines (categories 1,3,8 and the file-parsing parts of 9) are
-faithful. The honest PROXY/GAP rows are: true decompilation (1), Metasploit framework
-(2), live capture (4), GPU cracking (7), full Java decompile (9), real fuzzing (10),
-live threat-intel (11), and live cloud posture (12). "Fully complete" for all 148
-third-party tools is not achievable natively - each proxy row above would be its own
-sizeable engine. This pass closed the OSINT/recon gap with real network lookups.
+faithful. The honest PROXY/GAP rows that remain are: true decompilation (1), Metasploit
+framework (2), live capture (4), GPU cracking (7), full Java decompile (9), real fuzzing
+(10), and live cloud posture (12). "Fully complete" for all 148 third-party tools is not
+achievable natively - each proxy row above would be its own sizeable engine. This pass
+closed the OSINT/recon gap (live DNS/HTTP) and the threat-intel gap (live CISA KEV +
+abuse.ch Feodo).
