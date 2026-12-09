@@ -14,6 +14,8 @@ pub struct Provider {
     pub env: &'static str,  // environment variable holding the key
     pub file: &'static str, // saved-key filename in the config dir
     pub models: &'static [(&'static str, &'static str)], // (api id, display)
+    pub safe: bool,          // true = per their stated policy, API data is not used for training by default
+    pub privacy: &'static str, // short privacy note (policies change; verify with the provider)
 }
 
 /// shortcut: model ids drift; refresh a provider's list when one 404s.
@@ -31,6 +33,8 @@ pub const PROVIDERS: &[Provider] = &[
             ("openai/gpt-4o-mini", "GPT-4o mini"),
             ("anthropic/claude-3.5-sonnet", "Claude 3.5 Sonnet"),
         ],
+        safe: false,
+        privacy: "Routes to upstream providers; set your data policy in your OpenRouter account.",
     },
     Provider {
         name: "OpenAI",
@@ -38,6 +42,8 @@ pub const PROVIDERS: &[Provider] = &[
         env: "OPENAI_API_KEY",
         file: "openai_key",
         models: &[("gpt-4o", "GPT-4o"), ("gpt-4o-mini", "GPT-4o mini"), ("o4-mini", "o4-mini")],
+        safe: true,
+        privacy: "API messages are not used for training by default.",
     },
     Provider {
         name: "DeepSeek",
@@ -45,6 +51,8 @@ pub const PROVIDERS: &[Provider] = &[
         env: "DEEPSEEK_API_KEY",
         file: "deepseek_key",
         models: &[("deepseek-chat", "DeepSeek V3"), ("deepseek-reasoner", "DeepSeek R1")],
+        safe: false,
+        privacy: "May be used to improve their models; servers in China.",
     },
     Provider {
         name: "Groq",
@@ -52,6 +60,8 @@ pub const PROVIDERS: &[Provider] = &[
         env: "GROQ_API_KEY",
         file: "groq_key",
         models: &[("llama-3.3-70b-versatile", "Llama 3.3 70B"), ("openai/gpt-oss-120b", "GPT-OSS 120B")],
+        safe: true,
+        privacy: "Inference only; not used for training per their policy.",
     },
     Provider {
         name: "Mistral",
@@ -59,6 +69,8 @@ pub const PROVIDERS: &[Provider] = &[
         env: "MISTRAL_API_KEY",
         file: "mistral_key",
         models: &[("mistral-large-latest", "Mistral Large"), ("mistral-small-latest", "Mistral Small")],
+        safe: false,
+        privacy: "Free tier may be used for training; check your account settings.",
     },
     Provider {
         name: "xAI",
@@ -66,6 +78,8 @@ pub const PROVIDERS: &[Provider] = &[
         env: "XAI_API_KEY",
         file: "xai_key",
         models: &[("grok-2-latest", "Grok 2")],
+        safe: false,
+        privacy: "May be used for training; check your settings.",
     },
     Provider {
         name: "Together",
@@ -73,6 +87,8 @@ pub const PROVIDERS: &[Provider] = &[
         env: "TOGETHER_API_KEY",
         file: "together_key",
         models: &[("meta-llama/Llama-3.3-70B-Instruct-Turbo", "Llama 3.3 70B"), ("deepseek-ai/DeepSeek-V3", "DeepSeek V3")],
+        safe: true,
+        privacy: "Inference only; not used for training per their policy.",
     },
     Provider {
         name: "Gemini",
@@ -80,6 +96,8 @@ pub const PROVIDERS: &[Provider] = &[
         env: "GEMINI_API_KEY",
         file: "gemini_key",
         models: &[("gemini-2.0-flash", "Gemini 2.0 Flash"), ("gemini-2.0-flash-lite", "Gemini 2.0 Flash Lite")],
+        safe: false,
+        privacy: "Free tier may be used to improve Google's models; paid tier does not.",
     },
 ];
 

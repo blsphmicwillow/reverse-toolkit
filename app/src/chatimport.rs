@@ -132,10 +132,80 @@ pub fn from_freebuff() -> Vec<Imported> {
     out
 }
 
-/// Import everything from both apps into Clippy's chat store. Returns how many chats were written.
+/// Remove injected `<system-reminder>...</system-reminder>` blocks that Claude Code adds to user
+/// turns, so an imported chat reads as the real conversation.
+fn strip_reminders(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(start) = rest.find("<system-reminder>") {
+        out.push_str(&rest[..start]);
+        match rest[start..].find("</system-reminder>") {
+            Some(end) => rest = &rest[start + end + "</system-reminder>".len()..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
+/// Join the `text` blocks of a Claude Code message's content (string or array of blocks),
+/// skipping thinking, tool_use and tool_result. Capped so one turn can't be enormous.
+fn cc_text(content: &serde_json::Value) -> String {
+    let joined = if let Some(s) = content.as_str() {
+        s.to_string()
+    } else if let Some(arr) = content.as_array() {
+        arr.iter().filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text")).filter_map(|b| b.get("text").and_then(|t| t.as_str())).collect::<Vec<_>>().join("\n")
+    } else {
+        String::new()
+    };
+    let joined = strip_reminders(&joined);
+    joined.chars().take(8000).collect()
+}
+
+/// Claude Code session transcripts: `~/.claude/projects/*/*.jsonl`, one chat per file. Only user
+/// and assistant text turns (tool calls, thinking and injected reminders are dropped).
+pub fn from_claude_code() -> Vec<Imported> {
+    let Some(base) = home().map(|h| h.join(".claude/projects")) else { return Vec::new() };
+    let mut out = Vec::new();
+    let Ok(projects) = std::fs::read_dir(&base) else { return out };
+    for proj in projects.flatten() {
+        let Ok(files) = std::fs::read_dir(proj.path()) else { continue };
+        for f in files.flatten() {
+            let path = f.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let mut log = Vec::new();
+            for line in text.lines() {
+                let Ok(o) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+                let is_user = match o.get("type").and_then(|t| t.as_str()) {
+                    Some("user") => true,
+                    Some("assistant") => false,
+                    _ => continue,
+                };
+                let t = cc_text(&o["message"]["content"]);
+                if !t.is_empty() {
+                    log.push((is_user, t));
+                }
+            }
+            if !log.is_empty() {
+                let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let title = log.iter().find(|(u, _)| *u).map(|(_, t)| t.lines().next().unwrap_or("").to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Claude Code session".into());
+                out.push(Imported { id: stable_id("cc", &stem), title, log });
+            }
+        }
+    }
+    out
+}
+
+/// Import everything from the local apps into Clippy's chat store. Returns how many chats were written.
 pub fn import_all() -> usize {
     let mut n = 0;
-    for c in from_opencode().into_iter().chain(from_freebuff()) {
+    for c in from_opencode().into_iter().chain(from_freebuff()).chain(from_claude_code()) {
         crate::clippy::save_chat_as(&c.id, &c.title, &c.log);
         n += 1;
     }
@@ -173,6 +243,16 @@ mod tests {
             assert!(c.id.bytes().all(|b| b.is_ascii_digit()));
             assert!(!c.log[0].1.trim().is_empty());
         }
+    }
+
+    #[test]
+    fn strips_reminders_and_reads_cc_text() {
+        assert_eq!(strip_reminders("a<system-reminder>noise</system-reminder>b"), "ab");
+        assert_eq!(strip_reminders("hi"), "hi");
+        let content = serde_json::json!([{"type":"thinking","thinking":"x"},{"type":"text","text":"hello"},{"type":"tool_use","name":"Bash"}]);
+        assert_eq!(cc_text(&content), "hello");
+        let reminder_only = serde_json::json!([{"type":"text","text":"<system-reminder>only</system-reminder>"}]);
+        assert_eq!(cc_text(&reminder_only), "");
     }
 
     #[test]

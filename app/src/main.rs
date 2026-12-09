@@ -2483,9 +2483,9 @@ impl Toolkit {
     fn import_chats(&mut self, cx: &mut Context<Self>) {
         let n = chatimport::import_all();
         self.clippy_status = if n == 0 {
-            "No OpenCode or Freebuff chats found on this device.".into()
+            "No local OpenCode, Freebuff or Claude Code chats found.".into()
         } else {
-            format!("Imported {n} chat(s) from OpenCode / Freebuff. Open one under Chats.")
+            format!("Imported {n} chat(s) from OpenCode, Freebuff and Claude Code. Open one under Chats.")
         };
         cx.notify();
     }
@@ -2519,7 +2519,7 @@ impl Toolkit {
                 .items_center()
                 .gap_2()
                 .child(div().flex_1().text_xs().text_color(rgb(th().muted)).child("Saved chats"))
-                .child(button("chats-import", "Import OpenCode / Freebuff").on_click(cx.listener(|t, _, _, cx| t.import_chats(cx)))),
+                .child(button("chats-import", "Import local chats").on_click(cx.listener(|t, _, _, cx| t.import_chats(cx)))),
         );
         if chats.is_empty() {
             panel = panel.child(div().text_sm().text_color(rgb(th().muted)).p_1().child("No saved chats yet. Send a message to start one."));
@@ -2547,7 +2547,7 @@ impl Toolkit {
 
     /// The model picker: local Llama models (select or download) and Claude models with
     /// their effort level and the API key state. Choosing closes it.
-    fn clippy_model_menu(&self, installed: &[usize], selected: Option<usize>, cx: &mut Context<Self>) -> gpui::Div {
+    fn clippy_model_menu(&self, installed: &[usize], selected: Option<usize>, cx: &mut Context<Self>) -> impl IntoElement {
         let use_claude = self.settings.clippy_claude;
         let use_or = self.settings.clippy_openrouter;
         let row = |id: SharedString, title: String, note: String, active: bool| {
@@ -2566,7 +2566,7 @@ impl Toolkit {
                 .child(div().text_sm().text_color(rgb(th().text_hi)).child(title))
                 .child(div().text_xs().text_color(rgb(th().dim)).child(note))
         };
-        let mut local = div().flex().flex_col().child(heading("On this device (private, free, offline)"));
+        let mut local = div().flex().flex_col().child(heading("On this device (private, free, offline)")).child(div().px_3().text_xs().text_color(rgb(th().good)).child("\u{2713} Fully private: nothing leaves your machine."));
         for i in 0..llm::MODELS.len() {
             let (label, _, _, size) = llm::MODELS[i];
             let id = SharedString::from(format!("cm-llama-{i}"));
@@ -2595,7 +2595,7 @@ impl Toolkit {
             t.pick_clippy_model(cx)
         })));
         let key = claude::credentials();
-        let mut remote = div().flex().flex_col().child(heading("Claude (messages and allowed context are sent to Anthropic, billed to your account or API key)"));
+        let mut remote = div().flex().flex_col().child(heading("Claude (messages and allowed context are sent to Anthropic, billed to your account or API key)")).child(div().px_3().text_xs().text_color(rgb(th().good)).child("\u{2713} API messages are not used for training by default."));
         for (i, (_, name, note, _)) in claude::MODELS.iter().enumerate() {
             remote = remote.child(row(SharedString::from(format!("cm-claude-{i}")), format!("Claude {name}"), note.to_string(), use_claude && self.settings.clippy_claude_model == i).on_click(cx.listener(move |t, _, _, cx| {
                 t.settings.clippy_claude = true;
@@ -2647,7 +2647,9 @@ impl Toolkit {
         let mut cloud = div().flex().flex_col().child(heading("Cloud providers (OpenAI-compatible; your messages go to the provider you pick, billed to your own key)"));
         for (pi, p) in providers::PROVIDERS.iter().enumerate() {
             let has = providers::have_key(pi);
-            cloud = cloud.child(div().px_3().pt_2().flex().items_center().gap_2().child(div().text_xs().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(th().text_hi)).child(p.name)).child(div().text_xs().text_color(rgb(if has { th().good } else { th().dim })).child(if has { "key set" } else { "no key" })));
+            cloud = cloud
+                .child(div().px_3().pt_2().flex().items_center().gap_2().child(div().text_xs().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(th().text_hi)).child(p.name)).child(div().text_xs().text_color(rgb(if has { th().good } else { th().dim })).child(if has { "key set" } else { "no key" })).child(div().text_xs().text_color(rgb(if p.safe { th().good } else { th().warn })).child(if p.safe { "\u{2713} not used for training" } else { "\u{26A0} may use your data" })))
+                .child(div().px_3().text_xs().text_color(rgb(th().dim)).child(p.privacy));
             for (mi, (_, name)) in p.models.iter().enumerate() {
                 let on = use_or && self.settings.clippy_provider == pi && self.settings.clippy_or_model == mi;
                 cloud = cloud.child(row(SharedString::from(format!("cm-cloud-{pi}-{mi}")), (*name).to_string(), String::new(), on).on_click(cx.listener(move |t, _, _, cx| {
@@ -2664,7 +2666,7 @@ impl Toolkit {
             }
         }
         cloud = cloud.child(div().px_3().pt_1().text_xs().text_color(rgb(th().dim)).child("Pick a model above, then type /aikey followed by that provider's key (or set its environment variable). /aiforget removes the saved key."));
-        div().flex().flex_col().gap_2().p_2().rounded_md().border_1().border_color(rgb(th().border)).bg(rgb(th().panel)).child(local).child(remote).child(cloud)
+        div().id("clippy-model-menu").flex().flex_col().gap_2().p_2().rounded_md().border_1().border_color(rgb(th().border)).bg(rgb(th().panel)).max_h(px(440.)).overflow_y_scroll().child(local).child(remote).child(cloud)
     }
 
     fn download_clippy_model(&mut self, model: usize, cx: &mut Context<Self>) {
