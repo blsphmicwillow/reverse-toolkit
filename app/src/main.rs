@@ -22,6 +22,7 @@ mod recon;
 mod threatintel;
 mod office;
 mod pcap;
+mod portscan;
 mod reverse;
 mod secrets;
 mod settings;
@@ -63,7 +64,7 @@ fn tab_for(engine: Engine) -> Option<Tab> {
         Engine::Indicators => Tab::Indicators,
         Engine::Packets => Tab::Packets,
         Engine::Archive => Tab::Archive,
-        Engine::Chef | Engine::Crack | Engine::Crypto | Engine::Exploit | Engine::Recon | Engine::ThreatIntel => return None,
+        Engine::Chef | Engine::Crack | Engine::Crypto | Engine::Exploit | Engine::Recon | Engine::ThreatIntel | Engine::PortScan => return None,
     })
 }
 
@@ -212,6 +213,7 @@ enum View {
     Crypto,
     Exploit,
     Recon,
+    PortScan,
     ThreatIntel,
     Coverage,
     Updates,
@@ -237,6 +239,10 @@ struct Toolkit {
     recon_out: Option<Vec<String>>,
     recon_busy: bool,
     _recon_job: Option<Task<()>>,
+    scan_input: String,
+    scan_out: Option<Vec<String>>,
+    scan_busy: bool,
+    _scan_job: Option<Task<()>>,
     ti_input: String,
     ti_out: Option<Vec<String>>,
     ti_busy: bool,
@@ -340,6 +346,10 @@ impl Toolkit {
             recon_out: None,
             recon_busy: false,
             _recon_job: None,
+            scan_input: String::new(),
+            scan_out: None,
+            scan_busy: false,
+            _scan_job: None,
             ti_input: String::new(),
             ti_out: None,
             ti_busy: false,
@@ -511,6 +521,7 @@ impl Toolkit {
             View::Crypto => Some(&mut self.crypto_input),
             View::Exploit => Some(&mut self.ex_input),
             View::Recon => Some(&mut self.recon_input),
+            View::PortScan => Some(&mut self.scan_input),
             View::ThreatIntel => Some(&mut self.ti_input),
             View::Clippy => Some(&mut self.clippy_input),
             _ => None,
@@ -536,9 +547,10 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Clippy) && ks.modifiers.shift => buf.push('\n'),
             "enter" if matches!(self.view, View::Clippy) => return self.send_clippy(cx),
             "enter" if matches!(self.view, View::Recon) => return self.start_recon(cx),
+            "enter" if matches!(self.view, View::PortScan) => return self.start_scan(cx),
             "enter" if matches!(self.view, View::ThreatIntel) => return self.start_ti(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::ThreatIntel | View::Coverage | View::Clippy) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::ThreatIntel | View::Coverage | View::Clippy) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -576,6 +588,7 @@ impl Toolkit {
             ("RSA crypto", "nav-crypto"),
             ("Exploit kit", "nav-exploit"),
             ("Recon (live)", "nav-recon"),
+            ("Port scan (live)", "nav-scan"),
             ("Threat intel (live)", "nav-ti"),
             ("Clippy", "nav-clippy"),
             ("Engine coverage", "nav-cov"),
@@ -589,6 +602,7 @@ impl Toolkit {
                 "nav-crypto" => this.go(View::Crypto, cx),
                 "nav-exploit" => this.go(View::Exploit, cx),
                 "nav-recon" => this.go(View::Recon, cx),
+                "nav-scan" => this.go(View::PortScan, cx),
                 "nav-ti" => this.go(View::ThreatIntel, cx),
                 "nav-clippy" => this.go(View::Clippy, cx),
                 "nav-cov" => this.go(View::Coverage, cx),
@@ -669,6 +683,7 @@ impl Toolkit {
                             Some(Engine::Crypto) => this.go(View::Crypto, cx),
                             Some(Engine::Exploit) => this.go(View::Exploit, cx),
                             Some(Engine::Recon) => this.go(View::Recon, cx),
+                            Some(Engine::PortScan) => this.go(View::PortScan, cx),
                             Some(Engine::ThreatIntel) => this.go(View::ThreatIntel, cx),
                                                             Some(e) => match tab_for(e) {
                                 Some(tab) if this.file.is_some() => this.analyze_file(tab, cx),
@@ -1208,6 +1223,48 @@ impl Toolkit {
             .child(heading(format!("Wordlist: {wordlist}")))
             .when_some(self.crack_out.clone(), |d, o| d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("crack-clip", "Hash crack", o.clone(), cx))).child(mono_block(vec![o])))
             .child(div().text_xs().text_color(rgb(th().dim)).child("Dictionary first, then incremental brute (a-z0-9, <=4 chars). For authorized testing only."))
+            .into_any_element()
+    }
+
+    fn start_scan(&mut self, cx: &mut Context<Self>) {
+        if self.scan_busy {
+            return;
+        }
+        let input = self.scan_input.trim().to_string();
+        self.scan_busy = true;
+        self.scan_out = Some(vec![format!("Scanning {input} ...")]);
+        cx.notify();
+        self._scan_job = Some(cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { portscan::run(&input) }).await;
+            this.update(cx, |this, cx| {
+                this.scan_busy = false;
+                this.scan_out = Some(res.lines);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn render_scan(&self, cx: &mut Context<Self>) -> AnyElement {
+        let run_label = if self.scan_busy { "Scanning..." } else { "Scan (Enter)" };
+        div()
+            .id("scan")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().child(self.back(cx)).child(button("run-scan", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_scan(cx)))))
+            .child(div().text_lg().child("Port scan (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child("TCP connect scan with banner grabbing, the core of nmap -sT / RustScan / naabu. No raw sockets, so no root needed. Default: nmap's common ports; or give ranges like 1-1024,8080."))
+            .child(heading("Host [ports] - e.g.  scanme.nmap.org 1-1024  - then Enter"))
+            .child(mono_block(vec![format!("{}|", self.scan_input)]))
+            .when_some(self.scan_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("scan-clip", "Port scan", body, cx))).child(mono_block(o))
+            })
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Scanning hosts you do not own or have permission to test may be illegal. Authorized targets only."))
             .into_any_element()
     }
 
@@ -2162,6 +2219,7 @@ impl Render for Toolkit {
             View::Exploit => self.render_exploit(cx),
             View::Recon => self.render_recon(cx),
             View::ThreatIntel => self.render_ti(cx),
+            View::PortScan => self.render_scan(cx),
             View::Coverage => self.render_coverage(cx),
             View::Updates => self.render_updates(cx),
             View::Settings => self.render_settings(cx),

@@ -119,3 +119,19 @@ abuse.ch Feodo). The following pass made archives actually unpack (APK manifest,
 APK, JAR, OOXML macros), recovered VBA source (olevba), added pcapng + DNS/HTTP/TLS-SNI,
 CyberChef Magic and deobfuscation ops, SHA-512 cracking, and fixed format detection for
 every non-executable file (it always said "Unknown").
+
+## BlackArch port (ongoing)
+Tracker: `blackarch.tsv`, every tool from https://www.blackarch.org/tools.html (2,877) with
+a status: `native: <engine>`, `todo`, or `excluded`. Tools are ported one at a time (or one
+engine per family of near-identical tools), each with tests and a commit.
+- Note: BlackArch's list omits tools already in Arch's official repos (nmap, binwalk,
+  hashcat, john, radare2, wireshark...), so those are covered by our engines but are not
+  rows in the tracker.
+- Excluded (162): the dos, backdoor, keylogger, spoof and social (phishing kit) categories.
+  Rebuilding denial-of-service, backdoor, keylogger or phishing tooling is not done here.
+  A few OSINT tools tagged only `social` get reviewed individually when reached.
+- "native" means the tool's core job runs natively (for example unicornscan's TCP
+  scanning, not its UDP mode); the per-engine sections above list what each engine does.
+- Port #1: `portscan.rs`, a TCP connect scanner with banner grabbing (nmap -sT style,
+  naabu, unicornscan, sandmap, scanless). Verified on this machine: a full 1-65535 scan of
+  localhost in 1.8 s found exactly the ports `ss` reports as listening.

@@ -22,6 +22,7 @@ pub enum Engine {
     Exploit,
     Recon,
     ThreatIntel,
+    PortScan,
 }
 
 impl Engine {
@@ -46,6 +47,7 @@ impl Engine {
             Engine::Exploit => "Exploit kit",
             Engine::Recon => "Recon (live DNS/HTTP)",
             Engine::ThreatIntel => "Threat intel (live feeds)",
+            Engine::PortScan => "Port scan (live)",
         }
     }
 }
@@ -88,6 +90,7 @@ pub fn engine_for(cat: &str, name: &str) -> Option<Engine> {
         "FLOSS" => Strings,
         "Gitleaks" | "Trivy" | "Grype" | "Syft" | "Checkov" | "Prowler" | "ScoutSuite" | "Kubescape" | "Kube-bench" => Secrets,
         "MISP" | "OpenCTI" => ThreatIntel,
+        "Nmap" | "RustScan" => PortScan,
         "Chainsaw" | "Hayabusa" | "Wazuh" | "Osquery" | "Falco" | "CrowdSec" | "ClamAV" => Indicators,
         _ => match cat {
             "Reverse engineering" => Functions,
@@ -187,6 +190,7 @@ mod tests {
             Engine::Exploit,
             Engine::Recon,
             Engine::ThreatIntel,
+            Engine::PortScan,
         ] {
             assert!(all.iter().any(|t| t.engine == Some(e)), "no catalog row maps to {}", e.label());
         }
