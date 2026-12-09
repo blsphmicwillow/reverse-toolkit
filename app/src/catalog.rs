@@ -48,8 +48,9 @@ impl Engine {
 
 pub struct Tool {
     pub name: String,
-    pub url: String,
-    pub note: String,
+    pub url: String,      // gitreverse base URL to start from
+    pub desc: String,     // what the tool does
+    pub note: String,     // optional caveat (e.g. proprietary)
     pub engine: Option<Engine>, // native engine that covers this tool's job
 }
 
@@ -108,12 +109,13 @@ pub fn parse_catalog(text: &str) -> Vec<Category> {
         if let Some(name) = line.strip_prefix("## ") {
             cats.push(Category { name: name.into(), tools: Vec::new() });
         } else if !line.is_empty() && !line.starts_with('#') {
-            let mut parts = line.splitn(3, '|').map(str::trim);
+            let mut parts = line.splitn(4, '|').map(str::trim);
             let (name, url) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            let desc = parts.next().unwrap_or("");
             let note = parts.next().unwrap_or("");
             let cat = cats.last_mut().expect("catalog entry before first category");
             let engine = engine_for(&cat.name, name);
-            cat.tools.push(Tool { name: name.into(), url: url.into(), note: note.into(), engine });
+            cat.tools.push(Tool { name: name.into(), url: url.into(), desc: desc.into(), note: note.into(), engine });
         }
     }
     cats
@@ -136,6 +138,7 @@ mod tests {
         for t in &all {
             assert!(!t.name.is_empty());
             assert!(t.url.starts_with("https://"), "{}", t.url);
+            assert!(!t.desc.is_empty(), "{} has no description", t.name);
         }
     }
 

@@ -467,7 +467,7 @@ impl Toolkit {
             if self.selected.is_some_and(|s| s != ci) {
                 continue;
             }
-            let hits: Vec<&Tool> = cat.tools.iter().filter(|t| q.is_empty() || t.name.to_lowercase().contains(&q) || t.url.to_lowercase().contains(&q)).collect();
+            let hits: Vec<&Tool> = cat.tools.iter().filter(|t| q.is_empty() || t.name.to_lowercase().contains(&q) || t.url.to_lowercase().contains(&q) || t.desc.to_lowercase().contains(&q)).collect();
             if hits.is_empty() {
                 continue;
             }
@@ -511,6 +511,7 @@ impl Toolkit {
                                 .when_some(t.engine, |d, e| d.child(div().px_2().rounded_md().text_xs().bg(rgb(th().good_bg)).text_color(rgb(th().good)).child(format!("native: {}", e.label()))))
                                 .when(t.engine.is_none(), |d| d.child(div().px_2().rounded_md().text_xs().bg(rgb(th().surface)).text_color(rgb(th().dim)).child("reference"))),
                         )
+                        .when(!t.desc.is_empty(), |d| d.child(div().text_xs().text_color(rgb(th().text)).child(t.desc.clone())))
                         .child(div().text_xs().text_color(rgb(th().dim)).child(t.url.clone()))
                         .when(!t.note.is_empty(), |d| d.child(div().text_xs().text_color(rgb(th().warn)).child(t.note.clone()))),
                 );
