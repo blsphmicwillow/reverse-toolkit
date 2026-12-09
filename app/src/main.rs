@@ -2338,6 +2338,9 @@ impl Toolkit {
                         this.clippy_log.push((false, reply));
                         clippy::save_history(&this.clippy_log);
                         this.clippy_status.clear();
+                        if this.settings.clippy_sound {
+                            clippy::chime(2); // a guaranteed "Clippy spoke" cue, independent of reply speed
+                        }
                     }
                     Err(e) => this.clippy_status = format!("Clippy: {e}"),
                 }

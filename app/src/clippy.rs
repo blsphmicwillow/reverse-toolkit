@@ -116,6 +116,29 @@ pub fn reel_timeline(names: &[&str]) -> (Vec<(u64, usize)>, u64) {
     (out, t)
 }
 
+/// Open the output sink, falling back to another device/config if the default fails (the
+/// default may be a suspended or unusable device).
+fn open_sink() -> Option<rodio::MixerDeviceSink> {
+    rodio::DeviceSinkBuilder::from_default_device().ok()?.open_sink_or_fallback().ok().or_else(|| rodio::DeviceSinkBuilder::open_default_sink().ok())
+}
+
+/// Play one sound once, fire-and-forget. Used as the "Clippy spoke" chime on reply
+/// completion, so there is always an audible cue even when the reply was generated fast.
+/// `which` is a 1-based index into SOUNDS.
+pub fn chime(which: usize) {
+    std::thread::spawn(move || {
+        let Some(mut sink) = open_sink() else { return };
+        sink.log_on_drop(false);
+        if let Some(bytes) = which.checked_sub(1).and_then(|i| SOUNDS.get(i)) {
+            if let Ok(src) = rodio::Decoder::new(std::io::Cursor::new(*bytes)) {
+                sink.mixer().add(src);
+                // Keep the sink (and its stream) alive until the clip has finished.
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+            }
+        }
+    });
+}
+
 /// Play a reel's sounds on a loop, in step with its animation, until the returned flag
 /// is set. Silently does nothing when there is no audio device.
 pub fn speak(names: &'static [&'static str]) -> Arc<std::sync::atomic::AtomicBool> {
@@ -127,7 +150,7 @@ pub fn speak(names: &'static [&'static str]) -> Arc<std::sync::atomic::AtomicBoo
         if cues.is_empty() || len == 0 {
             return;
         }
-        let Ok(mut sink) = rodio::DeviceSinkBuilder::open_default_sink() else { return };
+        let Some(mut sink) = open_sink() else { return };
         sink.log_on_drop(false);
         let start = std::time::Instant::now();
         let mut lap = 0u64;
@@ -203,6 +226,15 @@ mod tests {
         let graph = std::process::Command::new("pw-dump").output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(graph.contains("reverse_toolkit") || graph.contains("reverse-toolkit"), "no stream from this process in the PipeWire graph");
+    }
+
+    /// Manual: cargo test chime_plays -- --ignored  (plays one clip; measure the monitor).
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn chime_plays() {
+        chime(2);
+        std::thread::sleep(std::time::Duration::from_millis(1600));
     }
 
     #[test]
