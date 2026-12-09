@@ -11,6 +11,7 @@ mod crypto;
 mod hashid;
 mod checksum;
 mod numbase;
+mod uuid;
 mod oauth;
 mod jwt;
 mod demangle;
@@ -234,6 +235,7 @@ enum View {
     HashId,
     NumBase,
     Checksum,
+    Uuid,
     ThreatIntel,
     Coverage,
     Updates,
@@ -294,6 +296,8 @@ struct Toolkit {
     numbase_out: Option<Vec<String>>,
     checksum_input: String,
     checksum_out: Option<Vec<String>>,
+    uuid_input: String,
+    uuid_out: Option<Vec<String>>,
     func_sel: usize,
     ex_input: String,
     pending: Option<Tab>, // engine tab to open after the file picker returns
@@ -443,6 +447,8 @@ impl Toolkit {
             numbase_out: None,
             checksum_input: String::new(),
             checksum_out: None,
+            uuid_input: String::new(),
+            uuid_out: None,
             func_sel: 0,
             ex_input: String::new(),
             pending: None,
@@ -619,6 +625,7 @@ impl Toolkit {
             View::HashId => Some(&mut self.hashid_input),
             View::NumBase => Some(&mut self.numbase_input),
             View::Checksum => Some(&mut self.checksum_input),
+            View::Uuid => Some(&mut self.uuid_input),
             View::Exploit => Some(&mut self.ex_input),
             View::Recon => Some(&mut self.recon_input),
             View::PortScan => Some(&mut self.scan_input),
@@ -652,6 +659,7 @@ impl Toolkit {
             "enter" if matches!(self.view, View::HashId) => return self.run_hashid(cx),
             "enter" if matches!(self.view, View::NumBase) => return self.run_numbase(cx),
             "enter" if matches!(self.view, View::Checksum) => return self.run_checksum(cx),
+            "enter" if matches!(self.view, View::Uuid) => return self.run_uuid(cx),
             "enter" if matches!(self.view, View::Clippy) && ks.modifiers.shift => buf.push('\n'),
             "enter" if matches!(self.view, View::Clippy) => return self.send_clippy(cx),
             "enter" if matches!(self.view, View::Recon) => return self.start_recon(cx),
@@ -661,7 +669,7 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Tls) => return self.start_tls(cx),
             "enter" if matches!(self.view, View::ThreatIntel) => return self.start_ti(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -707,6 +715,7 @@ impl Toolkit {
             ("Hash identifier", "nav-hashid"),
             ("Base converter", "nav-numbase"),
             ("Checksums (CRC/Adler/FNV)", "nav-checksum"),
+            ("UUID / ULID decoder", "nav-uuid"),
             ("Threat intel (live)", "nav-ti"),
             ("Terminal (Arch / Kali)", "nav-term"),
             ("Clippy", "nav-clippy"),
@@ -729,6 +738,7 @@ impl Toolkit {
                 "nav-hashid" => this.go(View::HashId, cx),
                 "nav-numbase" => this.go(View::NumBase, cx),
                 "nav-checksum" => this.go(View::Checksum, cx),
+                "nav-uuid" => this.go(View::Uuid, cx),
                 "nav-ti" => this.go(View::ThreatIntel, cx),
                 "nav-term" => {
                     this.term.open();
@@ -2861,6 +2871,34 @@ impl Toolkit {
         cx.notify();
     }
 
+    fn run_uuid(&mut self, cx: &mut Context<Self>) {
+        let r = uuid::decode(&self.uuid_input);
+        self.uuid_out = Some(if r.is_empty() { vec!["Not a UUID or ULID. A UUID is 32 hex (with or without dashes); a ULID is 26 Crockford base32 characters.".into()] } else { r });
+        cx.notify();
+    }
+
+    fn render_uuid(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("uuid")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().flex_wrap().gap_2().child(self.back(cx)).child(button("run-uuid", "Decode (Enter)").bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.run_uuid(cx)))))
+            .child(div().text_lg().child("UUID / ULID decoder (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child("Show a UUID's version and variant, and the timestamp inside a v1/v6/v7 UUID or a ULID as a UTC date."))
+            .child(heading("Paste a UUID or ULID - type or Ctrl+V, then Enter"))
+            .child(mono_block(vec![format!("{}|", self.uuid_input)]))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Example: 017f22e2-79b0-7cc3-98c4-dc0c0c07398f  or  01ARZ3NDEKTSV4RRFFQ69G5FAV"))
+            .when_some(self.uuid_out.clone(), |d, lines| {
+                let body = lines.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("uuid-clip", "UUID decode", body, cx))).child(mono_block(lines))
+            })
+            .into_any_element()
+    }
+
     fn render_checksum(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("checksum")
@@ -3193,6 +3231,7 @@ impl Render for Toolkit {
             View::HashId => self.render_hashid(cx),
             View::NumBase => self.render_numbase(cx),
             View::Checksum => self.render_checksum(cx),
+            View::Uuid => self.render_uuid(cx),
             View::Exploit => self.render_exploit(cx),
             View::Recon => self.render_recon(cx),
             View::ThreatIntel => self.render_ti(cx),

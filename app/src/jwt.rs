@@ -75,8 +75,8 @@ fn pretty(bytes: &[u8]) -> String {
     }
 }
 
-/// A Unix timestamp as "<n> (YYYY-MM-DD HH:MM:SS UTC)", or just the number if out of range.
-fn when(ts: i64) -> String {
+/// A Unix timestamp (seconds) as "YYYY-MM-DD HH:MM:SS UTC". Shared with other tools.
+pub fn date(ts: i64) -> String {
     // Civil-from-days (Howard Hinnant's algorithm); no chrono dependency.
     let days = ts.div_euclid(86400);
     let secs = ts.rem_euclid(86400);
@@ -90,7 +90,12 @@ fn when(ts: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{ts} ({y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC)", secs / 3600, secs % 3600 / 60, secs % 60)
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC", secs / 3600, secs % 3600 / 60, secs % 60)
+}
+
+/// A Unix timestamp as "<n> (YYYY-MM-DD HH:MM:SS UTC)".
+fn when(ts: i64) -> String {
+    format!("{ts} ({})", date(ts))
 }
 
 /// Inspect a token. `secret`, if non-empty, verifies an HMAC signature.
