@@ -11,6 +11,7 @@ mod crypto;
 mod hashid;
 mod checksum;
 mod cidr;
+mod epoch;
 mod numbase;
 mod pem;
 mod uuid;
@@ -240,6 +241,7 @@ enum View {
     Uuid,
     Pem,
     Cidr,
+    Epoch,
     ThreatIntel,
     Coverage,
     Updates,
@@ -306,6 +308,8 @@ struct Toolkit {
     pem_out: Option<Vec<String>>,
     cidr_input: String,
     cidr_out: Option<Vec<String>>,
+    epoch_input: String,
+    epoch_out: Option<Vec<String>>,
     func_sel: usize,
     ex_input: String,
     pending: Option<Tab>, // engine tab to open after the file picker returns
@@ -461,6 +465,8 @@ impl Toolkit {
             pem_out: None,
             cidr_input: String::new(),
             cidr_out: None,
+            epoch_input: String::new(),
+            epoch_out: None,
             func_sel: 0,
             ex_input: String::new(),
             pending: None,
@@ -640,6 +646,7 @@ impl Toolkit {
             View::Uuid => Some(&mut self.uuid_input),
             View::Pem => Some(&mut self.pem_input),
             View::Cidr => Some(&mut self.cidr_input),
+            View::Epoch => Some(&mut self.epoch_input),
             View::Exploit => Some(&mut self.ex_input),
             View::Recon => Some(&mut self.recon_input),
             View::PortScan => Some(&mut self.scan_input),
@@ -677,6 +684,7 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Pem) && ks.modifiers.shift => buf.push('\n'),
             "enter" if matches!(self.view, View::Pem) => return self.run_pem(cx),
             "enter" if matches!(self.view, View::Cidr) => return self.run_cidr(cx),
+            "enter" if matches!(self.view, View::Epoch) => return self.run_epoch(cx),
             "enter" if matches!(self.view, View::Clippy) && ks.modifiers.shift => buf.push('\n'),
             "enter" if matches!(self.view, View::Clippy) => return self.send_clippy(cx),
             "enter" if matches!(self.view, View::Recon) => return self.start_recon(cx),
@@ -686,7 +694,7 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Tls) => return self.start_tls(cx),
             "enter" if matches!(self.view, View::ThreatIntel) => return self.start_ti(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -735,6 +743,7 @@ impl Toolkit {
             ("UUID / ULID decoder", "nav-uuid"),
             ("Certificate decoder (PEM)", "nav-pem"),
             ("CIDR / IP calculator", "nav-cidr"),
+            ("Epoch / timestamp", "nav-epoch"),
             ("Threat intel (live)", "nav-ti"),
             ("Terminal (Arch / Kali)", "nav-term"),
             ("Clippy", "nav-clippy"),
@@ -760,6 +769,7 @@ impl Toolkit {
                 "nav-uuid" => this.go(View::Uuid, cx),
                 "nav-pem" => this.go(View::Pem, cx),
                 "nav-cidr" => this.go(View::Cidr, cx),
+                "nav-epoch" => this.go(View::Epoch, cx),
                 "nav-ti" => this.go(View::ThreatIntel, cx),
                 "nav-term" => {
                     this.term.open();
@@ -2912,6 +2922,34 @@ impl Toolkit {
         cx.notify();
     }
 
+    fn run_epoch(&mut self, cx: &mut Context<Self>) {
+        let r = epoch::convert(&self.epoch_input);
+        self.epoch_out = Some(if r.is_empty() { vec!["Enter a Unix timestamp or 'now', then Enter.".into()] } else { r });
+        cx.notify();
+    }
+
+    fn render_epoch(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("epoch")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().flex_wrap().gap_2().child(self.back(cx)).child(button("run-epoch", "Convert (Enter)").bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.run_epoch(cx)))))
+            .child(div().text_lg().child("Epoch / timestamp (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child("Read a Unix timestamp (seconds, millis, micros or nanos, detected by size) as a UTC date and weekday. Type 'now' for the current time."))
+            .child(heading("Type a timestamp or 'now', then Enter"))
+            .child(mono_block(vec![format!("{}|", self.epoch_input)]))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Example: 1700000000  or  1700000000000  or  now"))
+            .when_some(self.epoch_out.clone(), |d, lines| {
+                let body = lines.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("epoch-clip", "Timestamp", body, cx))).child(mono_block(lines))
+            })
+            .into_any_element()
+    }
+
     fn render_cidr(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("cidr")
@@ -3311,6 +3349,7 @@ impl Render for Toolkit {
             View::Uuid => self.render_uuid(cx),
             View::Pem => self.render_pem(cx),
             View::Cidr => self.render_cidr(cx),
+            View::Epoch => self.render_epoch(cx),
             View::Exploit => self.render_exploit(cx),
             View::Recon => self.render_recon(cx),
             View::ThreatIntel => self.render_ti(cx),
