@@ -9,6 +9,9 @@ license = "MIT"
 gpui = "0.2.2"
 serde_json = "1"
 ureq = { version = "3", features = ["json"] }
+# TLS inspection (already in the tree via ureq); aws-lc-rs, the same provider ureq uses
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"
 goblin = "0.10"
 iced-x86 = "1.21"
 sha2 = "0.10"

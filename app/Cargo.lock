@@ -4973,11 +4973,13 @@ dependencies = [
  "image",
  "md-5",
  "md4",
+ "rustls",
  "serde_json",
  "sha1",
  "sha2 0.10.9",
  "tokenizers",
  "ureq",
+ "webpki-roots",
 ]
 
 [[package]]

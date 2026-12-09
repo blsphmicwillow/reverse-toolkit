@@ -28,6 +28,7 @@ mod reverse;
 mod secrets;
 mod settings;
 mod theme;
+mod tlsinspect;
 mod transforms;
 mod uefi;
 mod webdisco;
@@ -218,6 +219,7 @@ enum View {
     PortScan,
     WebDisco,
     Fingerprint,
+    Tls,
     ThreatIntel,
     Coverage,
     Updates,
@@ -255,6 +257,10 @@ struct Toolkit {
     fp_out: Option<Vec<String>>,
     fp_busy: bool,
     _fp_job: Option<Task<()>>,
+    tls_input: String,
+    tls_out: Option<Vec<String>>,
+    tls_busy: bool,
+    _tls_job: Option<Task<()>>,
     ti_input: String,
     ti_out: Option<Vec<String>>,
     ti_busy: bool,
@@ -370,6 +376,10 @@ impl Toolkit {
             fp_out: None,
             fp_busy: false,
             _fp_job: None,
+            tls_input: String::new(),
+            tls_out: None,
+            tls_busy: false,
+            _tls_job: None,
             ti_input: String::new(),
             ti_out: None,
             ti_busy: false,
@@ -544,6 +554,7 @@ impl Toolkit {
             View::PortScan => Some(&mut self.scan_input),
             View::WebDisco => Some(&mut self.web_input),
             View::Fingerprint => Some(&mut self.fp_input),
+            View::Tls => Some(&mut self.tls_input),
             View::ThreatIntel => Some(&mut self.ti_input),
             View::Clippy => Some(&mut self.clippy_input),
             _ => None,
@@ -572,9 +583,10 @@ impl Toolkit {
             "enter" if matches!(self.view, View::PortScan) => return self.start_scan(cx),
             "enter" if matches!(self.view, View::WebDisco) => return self.start_web(cx),
             "enter" if matches!(self.view, View::Fingerprint) => return self.start_fp(cx),
+            "enter" if matches!(self.view, View::Tls) => return self.start_tls(cx),
             "enter" if matches!(self.view, View::ThreatIntel) => return self.start_ti(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::ThreatIntel | View::Coverage | View::Clippy) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -615,6 +627,7 @@ impl Toolkit {
             ("Port scan (live)", "nav-scan"),
             ("Web content discovery", "nav-web"),
             ("Web fingerprint / WAF", "nav-fp"),
+            ("TLS / certificate scan", "nav-tls"),
             ("Threat intel (live)", "nav-ti"),
             ("Clippy", "nav-clippy"),
             ("Engine coverage", "nav-cov"),
@@ -631,6 +644,7 @@ impl Toolkit {
                 "nav-scan" => this.go(View::PortScan, cx),
                 "nav-web" => this.go(View::WebDisco, cx),
                 "nav-fp" => this.go(View::Fingerprint, cx),
+                "nav-tls" => this.go(View::Tls, cx),
                 "nav-ti" => this.go(View::ThreatIntel, cx),
                 "nav-clippy" => this.go(View::Clippy, cx),
                 "nav-cov" => this.go(View::Coverage, cx),
@@ -1379,6 +1393,48 @@ impl Toolkit {
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("fp-clip", "Web fingerprint", body, cx))).child(mono_block(o))
             })
             .child(div().text_xs().text_color(rgb(th().dim)).child("Contacts the target directly, including one harmless attack-looking request. Authorized targets only."))
+            .into_any_element()
+    }
+
+    fn start_tls(&mut self, cx: &mut Context<Self>) {
+        if self.tls_busy {
+            return;
+        }
+        let input = self.tls_input.trim().to_string();
+        self.tls_busy = true;
+        self.tls_out = Some(vec![format!("Handshaking with {input} ...")]);
+        cx.notify();
+        self._tls_job = Some(cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { tlsinspect::run(&input) }).await;
+            this.update(cx, |this, cx| {
+                this.tls_busy = false;
+                this.tls_out = Some(res.lines);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn render_tls(&self, cx: &mut Context<Self>) -> AnyElement {
+        let run_label = if self.tls_busy { "Scanning..." } else { "Scan (Enter)" };
+        div()
+            .id("tls")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().child(self.back(cx)).child(button("run-tls", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_tls(cx)))))
+            .child(div().text_lg().child("TLS and certificate scan (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child("sslscan / testssl.sh / sslyze style: which TLS versions the server accepts (1.0 and 1.1 by a hand-built ClientHello), the negotiated cipher suites, whether the chain is trusted by the Mozilla root store, and every certificate's subject, issuer, SANs, validity, key and signature, with findings."))
+            .child(heading("Host, host:port or https:// URL - e.g.  example.com  or  mail.example.com:993  - then Enter"))
+            .child(mono_block(vec![format!("{}|", self.tls_input)]))
+            .when_some(self.tls_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("tls-clip", "TLS scan", body, cx))).child(mono_block(o))
+            })
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Makes a handful of ordinary TLS connections to the target."))
             .into_any_element()
     }
 
@@ -2336,6 +2392,7 @@ impl Render for Toolkit {
             View::PortScan => self.render_scan(cx),
             View::WebDisco => self.render_web(cx),
             View::Fingerprint => self.render_fp(cx),
+            View::Tls => self.render_tls(cx),
             View::Coverage => self.render_coverage(cx),
             View::Updates => self.render_updates(cx),
             View::Settings => self.render_settings(cx),

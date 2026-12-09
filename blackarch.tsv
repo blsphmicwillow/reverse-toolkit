@@ -366,7 +366,7 @@ chronoleak	recon	https://github.com/noraj/ChronoLeak	todo
 chw00t	exploitation	https://github.com/earthquake/chw00t	todo
 cidr2range	networking	http://www.cpan.org/authors/id/R/RA/RAYNERLUC	todo
 cintruder	cracker	https://github.com/epsylon/cintruder	todo
-cipherscan	scanner	https://github.com/jvehent/cipherscan	todo
+cipherscan	scanner	https://github.com/jvehent/cipherscan	native: tlsinspect (TLS/cert scan)
 ciphertest	crypto	https://github.com/OpenSecurityResearch/ciphertest	todo
 ciphr	crypto	https://github.com/frohoff/ciphr	todo
 cirt-fuzzer	fuzzer	http://www.cirt.dk/	todo
@@ -2390,16 +2390,16 @@ sshfuzz	fuzzer	https://packetstormsecurity.com/fuzzer/sshfuzz.txt	todo
 sshprank	cracker	https://nullsecurity.net/tools/cracker.html	todo
 sshscan	cracker	https://github.com/getdual/scripts-n-tools/blob/master/sshscan.py	todo
 sshtrix	cracker	http://nullsecurity.net/tools/cracker.html	todo
-ssl-hostname-resolver	recon	http://packetstormsecurity.com/files/120634/Common-Name-Grabber-Script.html	todo
+ssl-hostname-resolver	recon	http://packetstormsecurity.com/files/120634/Common-Name-Grabber-Script.html	native: tlsinspect (TLS/cert scan)
 sslcaudit	scanner	https://github.com/grwl/sslcaudit	todo
 ssldump	sniffer	http://www.rtfm.com/ssldump/	todo
 ssllabs-scan	scanner	https://github.com/ssllabs/ssllabs-scan	todo
-sslmap	scanner	http://thesprawl.org/projects/latest/	todo
+sslmap	scanner	http://thesprawl.org/projects/latest/	native: tlsinspect (TLS/cert scan)
 sslnuke	cracker	https://github.com/jtripper/sslnuke	todo
-sslscan2	scanner	https://github.com/rbsec/sslscan	todo
+sslscan2	scanner	https://github.com/rbsec/sslscan	native: tlsinspect (TLS/cert scan)
 sslsniff	sniffer	https://github.com/moxie0/sslsniff	todo
 sslstrip	proxy	https://github.com/moxie0/sslstrip	todo
-sslyze	crypto	https://github.com/nabla-c0d3/sslyze	todo
+sslyze	crypto	https://github.com/nabla-c0d3/sslyze	native: tlsinspect (TLS/cert scan)
 ssma	malware	https://github.com/secrary/SSMA	todo
 ssrf-proxy	proxy	https://github.com/bcoles/ssrf_proxy	todo
 ssrf-sheriff	webapp	https://github.com/teknogeek/ssrf-sheriff	todo
@@ -2524,12 +2524,12 @@ titus	scanner	https://github.com/praetorian-inc/titus	todo
 tls-attacker	crypto	https://github.com/RUB-NDS/TLS-Attacker	todo
 tls-fingerprinting	fingerprint	https://github.com/LeeBrotherston/tls-fingerprinting	todo
 tls-map	crypto	https://noraj.github.io/tls-map/	todo
-tls-prober	fingerprint	https://github.com/WestpointLtd/tls_prober	todo
-tlsenum	crypto	https://github.com/Ayrx/tlsenum	todo
+tls-prober	fingerprint	https://github.com/WestpointLtd/tls_prober	native: tlsinspect (TLS/cert scan)
+tlsenum	crypto	https://github.com/Ayrx/tlsenum	native: tlsinspect (TLS/cert scan)
 tlsfuzzer	crypto	https://github.com/tomato42/tlsfuzzer	todo
 tlshelpers	crypto	https://github.com/hannob/tlshelpers	todo
 tlspretense	crypto	https://github.com/iSECPartners/tlspretense	todo
-tlssled	automation	http://blog.taddong.com/2011/05/tlssled-v10.html	todo
+tlssled	automation	http://blog.taddong.com/2011/05/tlssled-v10.html	native: tlsinspect (TLS/cert scan)
 tlsx	scanner	https://github.com/projectdiscovery/tlsx	todo
 tnscmd	misc	http://www.jammed.com/~jwa/hacks/security/tnscmd/	todo
 token-hunter	social	https://github.com/GitLab-Red-Team/token-hunter	excluded: social (attack tooling, not ported)

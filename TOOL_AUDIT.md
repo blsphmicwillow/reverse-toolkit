@@ -149,3 +149,10 @@ engine per family of near-identical tools), each with tests and a commit.
   nextjs.org (two weak signatures found and fixed); the active probe is tested only on a
   local server. WAF bypass tools (wafninja, wafpass) are not ported. Signature count is far
   below Wappalyzer's thousands; this is the common-stack core.
+- Port #4: `tlsinspect.rs`, TLS and certificate scanning (sslscan family): TLS 1.3/1.2 by
+  real rustls handshakes, TLS 1.0/1.1 by a hand-built ClientHello, negotiated suites,
+  trust against the Mozilla roots, a bounds-checked DER parser for subject, issuer, SANs,
+  validity, key size and signature, and findings. Checked against badssl.com (expired,
+  self-signed, wrong host, TLS 1.0 only), github.com and rust-lang.org, plus a local
+  rustls server in the tests. Not ported: full per-cipher enumeration, and
+  vulnerability probes such as Heartbleed and ROBOT.
