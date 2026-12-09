@@ -529,6 +529,17 @@ impl Toolkit {
         .detach();
     }
 
+    /// Forget the open file: clear it and anything derived from it, so the same file is not
+    /// stuck open and attached to Clippy. Leaves standalone tools where they are.
+    fn forget_file(&mut self, cx: &mut Context<Self>) {
+        self.file = None;
+        self.clippy_attach = None;
+        if matches!(self.view, View::Analysis(..) | View::Reverse(..)) {
+            self.view = View::Catalog;
+        }
+        cx.notify();
+    }
+
     fn set_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if let Ok(data) = std::fs::read(&path) {
             self.chef_input = String::from_utf8_lossy(&data[..data.len().min(INPUT_PREVIEW)]).into_owned();
@@ -1694,7 +1705,7 @@ impl Toolkit {
             .child(pick("term-arch", "Arch", Distro::Arch, cx))
             .child(pick("term-kali", "Kali", Distro::Kali, cx))
             .when(state == State::NotInstalled, |t| {
-                t.child(button("term-install", format!("Install real {name} ({size_note})")).bg(rgb(th().accent)).text_color(rgb(th().text_hi)).on_click(cx.listener(|this, _, _, cx| {
+                t.child(button("term-install", format!("Install real {name} ({size_note})")).bg(rgb(th().accent)).text_color(rgb(th().bg0)).on_click(cx.listener(|this, _, _, cx| {
                     this.term.install();
                     this.term_tick(cx);
                     cx.notify();
@@ -2722,8 +2733,9 @@ impl Toolkit {
                 .gap_2()
                 .text_xs()
                 .text_color(rgb(th().dim))
-                .child(div().w(px(70.)).child(format!("CPU {cpu:>3.0}%")))
+                .child(div().child("CPU"))
                 .child(div().w(px(140.)).h(px(6.)).rounded_full().bg(rgb(th().surface_hi)).child(div().h_full().rounded_full().w(px((140.0 * cpu / 100.0).max(2.0))).bg(rgb(if cpu > 90.0 { th().warn } else { th().accent }))))
+                .child(div().w(px(36.)).child(format!("{cpu:.0}%")))
         });
         let header_meters = div().flex().flex_col().items_end().gap_1().child(ctx_bar).children(cpu_bar);
         let chip = |id: &'static str, label: String, on: bool| {
@@ -3409,6 +3421,7 @@ impl Render for Toolkit {
                             .child(div().text_lg().flex_none().child("Reverse Toolkit"))
                             .child(button("open", "Open file... (Ctrl+O)").on_click(cx.listener(|this, _, _, cx| this.open_file(cx))))
                             .child(div().text_sm().text_color(rgb(th().muted)).flex_none().child(file))
+                            .when(self.file.is_some(), |d| d.child(button("forget-file", "\u{2715} Forget").on_click(cx.listener(|this, _, _, cx| this.forget_file(cx)))))
                             .when(self.updates.as_ref().is_some_and(|u| u.as_ref().is_ok_and(|s| s.update_available)), |d| {
                                 d.child(button("upd-badge", "Update available").bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.go(View::Updates, cx))))
                             })
