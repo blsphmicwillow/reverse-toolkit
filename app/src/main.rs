@@ -13,6 +13,7 @@ mod detect;
 mod dex;
 mod emu;
 mod exploit;
+mod fingerprint;
 mod functions;
 mod ioc;
 mod clippy;
@@ -216,6 +217,7 @@ enum View {
     Recon,
     PortScan,
     WebDisco,
+    Fingerprint,
     ThreatIntel,
     Coverage,
     Updates,
@@ -249,6 +251,10 @@ struct Toolkit {
     web_out: Option<Vec<String>>,
     web_busy: bool,
     _web_job: Option<Task<()>>,
+    fp_input: String,
+    fp_out: Option<Vec<String>>,
+    fp_busy: bool,
+    _fp_job: Option<Task<()>>,
     ti_input: String,
     ti_out: Option<Vec<String>>,
     ti_busy: bool,
@@ -360,6 +366,10 @@ impl Toolkit {
             web_out: None,
             web_busy: false,
             _web_job: None,
+            fp_input: String::new(),
+            fp_out: None,
+            fp_busy: false,
+            _fp_job: None,
             ti_input: String::new(),
             ti_out: None,
             ti_busy: false,
@@ -533,6 +543,7 @@ impl Toolkit {
             View::Recon => Some(&mut self.recon_input),
             View::PortScan => Some(&mut self.scan_input),
             View::WebDisco => Some(&mut self.web_input),
+            View::Fingerprint => Some(&mut self.fp_input),
             View::ThreatIntel => Some(&mut self.ti_input),
             View::Clippy => Some(&mut self.clippy_input),
             _ => None,
@@ -560,9 +571,10 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Recon) => return self.start_recon(cx),
             "enter" if matches!(self.view, View::PortScan) => return self.start_scan(cx),
             "enter" if matches!(self.view, View::WebDisco) => return self.start_web(cx),
+            "enter" if matches!(self.view, View::Fingerprint) => return self.start_fp(cx),
             "enter" if matches!(self.view, View::ThreatIntel) => return self.start_ti(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::ThreatIntel | View::Coverage | View::Clippy) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::ThreatIntel | View::Coverage | View::Clippy) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -602,6 +614,7 @@ impl Toolkit {
             ("Recon (live)", "nav-recon"),
             ("Port scan (live)", "nav-scan"),
             ("Web content discovery", "nav-web"),
+            ("Web fingerprint / WAF", "nav-fp"),
             ("Threat intel (live)", "nav-ti"),
             ("Clippy", "nav-clippy"),
             ("Engine coverage", "nav-cov"),
@@ -617,6 +630,7 @@ impl Toolkit {
                 "nav-recon" => this.go(View::Recon, cx),
                 "nav-scan" => this.go(View::PortScan, cx),
                 "nav-web" => this.go(View::WebDisco, cx),
+                "nav-fp" => this.go(View::Fingerprint, cx),
                 "nav-ti" => this.go(View::ThreatIntel, cx),
                 "nav-clippy" => this.go(View::Clippy, cx),
                 "nav-cov" => this.go(View::Coverage, cx),
@@ -1323,6 +1337,48 @@ impl Toolkit {
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("web-clip", "Web content discovery", body, cx))).child(mono_block(o))
             })
             .child(div().text_xs().text_color(rgb(th().dim)).child("Sends many requests to the target. Authorized targets only."))
+            .into_any_element()
+    }
+
+    fn start_fp(&mut self, cx: &mut Context<Self>) {
+        if self.fp_busy {
+            return;
+        }
+        let input = self.fp_input.trim().to_string();
+        self.fp_busy = true;
+        self.fp_out = Some(vec![format!("Fingerprinting {input} ...")]);
+        cx.notify();
+        self._fp_job = Some(cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { fingerprint::run(&input) }).await;
+            this.update(cx, |this, cx| {
+                this.fp_busy = false;
+                this.fp_out = Some(res.lines);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn render_fp(&self, cx: &mut Context<Self>) -> AnyElement {
+        let run_label = if self.fp_busy { "Fingerprinting..." } else { "Fingerprint (Enter)" };
+        div()
+            .id("fp")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().child(self.back(cx)).child(button("run-fp", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_fp(cx)))))
+            .child(div().text_lg().child("Web fingerprint and WAF detection (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child("WhatWeb / Wappalyzer / webtech / wafw00f style: identifies the web server, language, framework, CMS, CDN and WAF from headers, cookies and page markers, with versions where exposed. Then sends one attack-looking query to see whether a WAF blocks it, and lists missing security headers."))
+            .child(heading("URL or host - e.g.  example.com  - then Enter"))
+            .child(mono_block(vec![format!("{}|", self.fp_input)]))
+            .when_some(self.fp_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("fp-clip", "Web fingerprint", body, cx))).child(mono_block(o))
+            })
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Contacts the target directly, including one harmless attack-looking request. Authorized targets only."))
             .into_any_element()
     }
 
@@ -2279,6 +2335,7 @@ impl Render for Toolkit {
             View::ThreatIntel => self.render_ti(cx),
             View::PortScan => self.render_scan(cx),
             View::WebDisco => self.render_web(cx),
+            View::Fingerprint => self.render_fp(cx),
             View::Coverage => self.render_coverage(cx),
             View::Updates => self.render_updates(cx),
             View::Settings => self.render_settings(cx),

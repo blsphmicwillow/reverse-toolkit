@@ -228,7 +228,7 @@ bleah	scanner	https://github.com/evilsocket/bleah	todo
 bless	misc	https://github.com/afrantzis/bless	todo
 bletchley	crypto	https://code.google.com/p/bletchley/	todo
 blind-sql-bitshifting	exploitation	https://github.com/libeclipse/blind-sql-bitshifting	todo
-blindelephant	fingerprint	https://blindelephant.sourceforge.net/	todo
+blindelephant	fingerprint	https://blindelephant.sourceforge.net/	native: fingerprint (web tech + WAF)
 blindsql	database	http://www.enye-sec.org/programas.html	todo
 blindy	scanner	https://github.com/missDronio/blindy	todo
 blisqy	webapp	https://github.com/JohnTroony/Blisqy	todo
@@ -402,9 +402,9 @@ cloudunflare	recon	https://github.com/greycatz/CloudUnflare	todo
 clusterd	automation	https://github.com/hatRiot/clusterd	todo
 cminer	binary	https://github.com/EgeBalci/Cminer/	todo
 cmospwd	cracker	http://www.cgsecurity.org/wiki/CmosPwd	todo
-cms-explorer	fingerprint	https://github.com/FlorianHeigl/cms-explorer	todo
+cms-explorer	fingerprint	https://github.com/FlorianHeigl/cms-explorer	native: fingerprint (web tech + WAF)
 cms-few	webapp	http://packetstormsecurity.com/files/64722/cms_few.py.txt.html	todo
-cmseek	webapp	https://github.com/Tuhinshubhra/CMSeeK	todo
+cmseek	webapp	https://github.com/Tuhinshubhra/CMSeeK	native: fingerprint (web tech + WAF)
 cmsfuzz	webapp	https://github.com/nahamsec/CMSFuzz	todo
 cmsmap	scanner	https://www.dionach.com/blog/cmsmap-%E2%80%93-a-simple-cms-vulnerability-scanner	todo
 cmsscan	webapp	https://github.com/ajinabraham/CMSScan	todo
@@ -1073,7 +1073,7 @@ httpforge	webapp	http://packetstormsecurity.com/files/98109/HTTPForge.02.01.html
 httpgrep	webapp	https://nullsecurity.net/tools/scanner.html	todo
 httppwnly	webapp	https://github.com/Danladi/HttpPwnly	todo
 httprecon	windows	http://www.computec.ch/projekte/httprecon/?s=download	todo
-httprint	fingerprint	https://www.net-square.com/httprint.html	todo
+httprint	fingerprint	https://www.net-square.com/httprint.html	native: fingerprint (web tech + WAF)
 httprint-win32	windows	http://net-square.com/httprint	todo
 httprobe	scanner	https://github.com/tomnomnom/httprobe	native: recon (DNS/HTTP)
 httpry	sniffer	http://dumpsterventures.com/jason/httpry/	todo
@@ -1101,7 +1101,7 @@ icmptx	tunnel	http://thomer.com/icmptx/	todo
 id-entify	recon	https://github.com/BillyV4/ID-entify	todo
 ida-free	reversing	https://hex-rays.com/ida-free/	todo
 idb	mobile	https://rubygems.org/gems/idb	todo
-identywaf	webapp	https://github.com/stamparm/identYwaf	todo
+identywaf	webapp	https://github.com/stamparm/identYwaf	native: fingerprint (web tech + WAF)
 idswakeup	recon	http://www.hsc.fr/ressources/outils/idswakeup/index.html.en	todo
 ifchk	defensive	http://www.noorg.org/ifchk/	todo
 ifuzz	fuzzer	http://www.fuzzing.org/	todo
@@ -2683,9 +2683,9 @@ vulture-black	radio	https://github.com/black/VULTURE	todo
 w13scan	webapp	https://github.com/boy-hack/w13scan	todo
 w3af	fuzzer	https://github.com/andresriancho/w3af/releases	todo
 wafninja	webapp	https://github.com/khalilbijjou/WAFNinja	todo
-wafp	webapp	http://packetstormsecurity.com/files/84468/Web-Application-Finger-Printer.01-26c3.html	todo
+wafp	webapp	http://packetstormsecurity.com/files/84468/Web-Application-Finger-Printer.01-26c3.html	native: fingerprint (web tech + WAF)
 wafpass	webapp	https://github.com/wafpassproject/wafpass	todo
-wafw00f	scanner	https://github.com/EnableSecurity/wafw00f	todo
+wafw00f	scanner	https://github.com/EnableSecurity/wafw00f	native: fingerprint (web tech + WAF)
 waidps	wireless	https://github.com/SYWorks/waidps	todo
 waldo	recon	https://github.com/red-team-labs/waldo	todo
 wapiti	webapp	https://github.com/wapiti-scanner/wapiti	todo
@@ -2701,7 +2701,7 @@ wdict	wordlist	https://github.com/pyqlsa/wdict	todo
 web-soul	webapp	http://packetstormsecurity.com/files/122064/Web-Soul-Scanner.html	todo
 web2ldap	misc	https://web2ldap.de/	todo
 webacoo	backdoor	https://bechtsoudis.com/webacoo/	excluded: backdoor (attack tooling, not ported)
-webanalyze	webapp	https://github.com/rverton/webanalyze	todo
+webanalyze	webapp	https://github.com/rverton/webanalyze	native: fingerprint (web tech + WAF)
 webborer	webapp	https://github.com/Matir/webborer	todo
 webenum	scanner	https://github.com/sarthakpandit/webenum	todo
 webexploitationtool	exploitation	https://github.com/AutoSecTools/WebExploitationTool	todo
@@ -2719,7 +2719,7 @@ webslayer	webapp	https://code.google.com/archive/p/webslayer/	todo
 websockify	networking	http://github.com/kanaka/websockify	todo
 webspa	backdoor	http://sourceforge.net/projects/webspa/	excluded: backdoor (attack tooling, not ported)
 websploit	exploitation	https://github.com/f4rih/websploit	todo
-webtech	webapp	https://pypi.org/project/webtech/#files	todo
+webtech	webapp	https://pypi.org/project/webtech/#files	native: fingerprint (web tech + WAF)
 webxploiter	webapp	https://github.com/xionsec/WebXploiter	todo
 weebdns	recon	https://github.com/WeebSec/weebdns	todo
 weeman	social	https://github.com/Hypsurus/weeman	excluded: social (attack tooling, not ported)
@@ -2732,8 +2732,8 @@ whapa	misc	https://github.com/B16f00t/whapa	todo
 whatbreach	social	https://github.com/ekultek/whatbreach	excluded: social (attack tooling, not ported)
 whatportis	misc	https://github.com/ncrocfer/whatportis	todo
 whatsmyname	social	https://github.com/WebBreacher/WhatsMyName	excluded: social (attack tooling, not ported)
-whatwaf	webapp	https://github.com/Ekultek/WhatWaf	todo
-whatweb	recon	http://www.morningstarsecurity.com/research/whatweb	todo
+whatwaf	webapp	https://github.com/Ekultek/WhatWaf	native: fingerprint (web tech + WAF)
+whatweb	recon	http://www.morningstarsecurity.com/research/whatweb	native: fingerprint (web tech + WAF)
 whichcdn	webapp	https://github.com/Nitr4x/whichCDN	todo
 whispers	code-audit	https://github.com/adeptex/whispers/	todo
 whitewidow	scanner	https://github.com/Ekultek/whitewidow	todo
@@ -2749,7 +2749,7 @@ wifijammer	wireless	https://github.com/DanMcInerney/wifijammer	todo
 wifiphisher	wireless	https://github.com/wifiphisher/wifiphisher	todo
 wifiscanmap	wireless	https://github.com/mehdilauters/wifiScanMap	todo
 wifitap	wireless	https://github.com/GDSSecurity/wifitap	todo
-wig	webapp	https://github.com/jekyc/wig	todo
+wig	webapp	https://github.com/jekyc/wig	native: fingerprint (web tech + WAF)
 wikigen	automation	https://github.com/zombiesam/wikigen	todo
 wildpwn	exploitation	https://github.com/localh0t/wildpwn	todo
 windapsearch	recon	https://github.com/ropnop/windapsearch	todo

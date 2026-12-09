@@ -141,3 +141,11 @@ engine per family of near-identical tools), each with tests and a commit.
   counted as found, soft-404 filtering from a random-path baseline. Verified against a real
   Python http.server: every planted file and directory found, no false positives. Not
   ported: recursion into found directories and ffuf's general-purpose FUZZ keyword.
+- Port #3: `fingerprint.rs`, web technology and WAF identification (whatweb, webtech,
+  webanalyze, wig, blindelephant, cms-explorer, cmseek, httprint, wafw00f, identywaf,
+  whatwaf, wafp): ~75 signatures over headers, cookies, meta generator and page markers,
+  versions where exposed, one wafw00f-style blocking probe, missing security headers.
+  Checked passively on wordpress.org, python.org, github.com, cloudflare.com and
+  nextjs.org (two weak signatures found and fixed); the active probe is tested only on a
+  local server. WAF bypass tools (wafninja, wafpass) are not ported. Signature count is far
+  below Wappalyzer's thousands; this is the common-stack core.
