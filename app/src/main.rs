@@ -316,6 +316,7 @@ struct Toolkit {
     epoch_out: Option<Vec<String>>,
     flights_input: String,
     flights_out: Option<Vec<String>>,
+    flights_scope: Option<flights::Scope>,
     flights_busy: bool,
     _flights_job: Option<Task<()>>,
     func_sel: usize,
@@ -480,6 +481,7 @@ impl Toolkit {
             epoch_out: None,
             flights_input: String::new(),
             flights_out: None,
+            flights_scope: None,
             flights_busy: false,
             _flights_job: None,
             func_sel: 0,
@@ -3122,14 +3124,60 @@ impl Toolkit {
         self.flights_out = Some(vec!["Querying live ADS-B (api.adsb.lol)...".into()]);
         cx.notify();
         self._flights_job = Some(cx.spawn(async move |this, cx| {
-            let res = cx.background_executor().spawn(async move { flights::lookup(&q) }).await;
+            let (lines, scope) = cx.background_executor().spawn(async move { flights::lookup(&q) }).await;
             this.update(cx, |this, cx| {
                 this.flights_busy = false;
-                this.flights_out = Some(res);
+                this.flights_out = Some(lines);
+                this.flights_scope = scope;
                 cx.notify();
             })
             .ok();
         }));
+    }
+
+    /// A north-up radar scope: the query point at centre, range rings, one dot per aircraft
+    /// placed by its bearing and distance (airborne bright, on-ground dim).
+    fn flights_radar(&self, s: &flights::Scope) -> AnyElement {
+        const BOX: f32 = 380.0;
+        const C: f32 = BOX / 2.0;
+        const R: f32 = 176.0; // plot radius in px
+        let (clat, clon) = s.center;
+        let scale = R / s.radius_nm as f32; // px per nautical mile
+        let mut plot = div().relative().w(px(BOX)).h(px(BOX)).rounded_md().bg(rgb(th().bg0)).border_1().border_color(rgb(th().border)).overflow_hidden();
+        // Range rings + their labels (1/3, 2/3, full radius).
+        for f in [1.0f32 / 3.0, 2.0 / 3.0, 1.0] {
+            let rr = R * f;
+            plot = plot
+                .child(div().absolute().left(px(C - rr)).top(px(C - rr)).w(px(2.0 * rr)).h(px(2.0 * rr)).rounded_full().border_1().border_color(rgb(th().surface_hi)))
+                .child(div().absolute().left(px(C + 2.0)).top(px(C - rr - 6.0)).text_xs().text_color(rgb(th().dim)).child(format!("{:.0} nm", s.radius_nm as f32 * f)));
+        }
+        // Cross-hair through the centre.
+        plot = plot
+            .child(div().absolute().left(px(C)).top(px(C - R)).w(px(1.)).h(px(2.0 * R)).bg(rgb(th().surface_hi)))
+            .child(div().absolute().left(px(C - R)).top(px(C)).w(px(2.0 * R)).h(px(1.)).bg(rgb(th().surface_hi)))
+            .child(div().absolute().left(px(C - 3.0)).top(px(C - 3.0)).w(px(6.)).h(px(6.)).rounded_full().bg(rgb(th().good)));
+        // Aircraft.
+        for ac in &s.acs {
+            let north_nm = (ac.lat - clat) * 60.0;
+            let east_nm = (ac.lon - clon) * 60.0 * clat.to_radians().cos();
+            if (north_nm * north_nm + east_nm * east_nm).sqrt() > s.radius_nm + 0.5 {
+                continue;
+            }
+            let x = C + east_nm as f32 * scale;
+            let y = C - north_nm as f32 * scale;
+            let color = if ac.ground { th().dim } else { th().accent };
+            plot = plot.child(div().absolute().left(px(x - 3.0)).top(px(y - 3.0)).w(px(7.)).h(px(7.)).rounded_full().bg(rgb(color)));
+            if !ac.ground && !ac.id.is_empty() {
+                plot = plot.child(div().absolute().left(px(x + 6.0)).top(px(y - 6.0)).text_xs().text_color(rgb(th().muted)).child(ac.id.clone()));
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(plot)
+            .child(div().flex().gap_3().text_xs().text_color(rgb(th().dim)).child("North is up.").child(div().text_color(rgb(th().accent)).child("\u{25CF} airborne")).child(div().child("\u{25CF} on ground")))
+            .into_any_element()
     }
 
     fn render_flights(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -3147,6 +3195,7 @@ impl Toolkit {
             .child(heading("Location (lat, lon [, radius nm]), a callsign (UAL1628), or a 6-hex ICAO (a12ac9)"))
             .child(mono_block(vec![format!("{}|", self.flights_input)]))
             .child(div().text_xs().text_color(rgb(th().dim)).child("Example: 40.71, -74.0, 50"))
+            .when_some(self.flights_scope.as_ref(), |d, s| d.child(self.flights_radar(s)))
             .when_some(self.flights_out.clone(), |d, lines| {
                 let body = lines.join("\n");
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("flights-clip", "Flights", body, cx))).child(mono_block(lines))

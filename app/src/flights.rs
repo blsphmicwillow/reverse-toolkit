@@ -113,15 +113,15 @@ pub fn lookup(input: &str) -> (Vec<String>, Option<Scope>) {
     let client = crate::net::Client::new(Some(Duration::from_secs(20)));
     let body = match client.run(|a| a.get(&url(&q)).call()).and_then(|mut r| r.body_mut().with_config().limit(16 << 20).read_to_string()) {
         Ok(b) => b,
-        Err(e) => return vec![header, format!("  feed unreachable: {e}")],
+        Err(e) => return (vec![header, format!("  feed unreachable: {e}")], None),
     };
     let v: Value = match serde_json::from_str(&body) {
         Ok(v) => v,
-        Err(e) => return vec![header, format!("  bad feed response: {e}")],
+        Err(e) => return (vec![header, format!("  bad feed response: {e}")], None),
     };
     let mut acs: Vec<&Value> = v["ac"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
     if acs.is_empty() {
-        return vec![header, "  no aircraft (none in range, or none transmitting right now).".into()];
+        return (vec![header, "  no aircraft (none in range, or none transmitting right now).".into()], None);
     }
     if let Some((olat, olon)) = origin {
         acs.sort_by(|a, b| {
@@ -136,7 +136,22 @@ pub fn lookup(input: &str) -> (Vec<String>, Option<Scope>) {
     if acs.len() > 40 {
         out.push(format!("  ... and {} more", acs.len() - 40));
     }
-    out
+    // Radar scope for a location query: every aircraft with a position, within the radius.
+    let scope = if let Query::Near(clat, clon, d) = &q {
+        let plot: Vec<Ac> = acs
+            .iter()
+            .filter_map(|ac| {
+                let lat = ac["lat"].as_f64()?;
+                let lon = ac["lon"].as_f64()?;
+                let id = ac["flight"].as_str().map(|f| f.trim().to_string()).filter(|s| !s.is_empty()).or_else(|| ac["r"].as_str().map(String::from)).or_else(|| ac["hex"].as_str().map(String::from)).unwrap_or_default();
+                Some(Ac { id, lat, lon, track: ac["track"].as_f64().unwrap_or(0.0), ground: is_ground(ac) })
+            })
+            .collect();
+        (!plot.is_empty()).then(|| Scope { center: (*clat, *clon), radius_nm: *d as f64, acs: plot })
+    } else {
+        None
+    };
+    (out, scope)
 }
 
 #[cfg(test)]
