@@ -130,6 +130,12 @@ pub fn asset_name() -> Option<&'static str> {
     }
 }
 
+/// An update is offered only when a strictly newer release than `version` exists.
+/// Deliberately independent of `behind` so being on the latest release never loops.
+fn release_is_newer(release: Option<&Release>, version: &str) -> bool {
+    release.is_some_and(|r| newer(&r.tag, version))
+}
+
 pub fn check() -> Result<Status, String> {
     let mut notes = Vec::new();
     let release = match get_json(&format!("/repos/{REPO}/releases/latest")) {
@@ -151,8 +157,12 @@ pub fn check() -> Result<Status, String> {
         (Some(c), sha) if sha != "unknown" && !c.sha.is_empty() => !c.sha.starts_with(sha),
         _ => false,
     };
-    let newer_release = release.as_ref().is_some_and(|r| newer(&r.tag, VERSION));
-    Ok(Status { release, main, behind, update_available: behind || newer_release, notes })
+    // The updater can only install a published release, so an update is "available"
+    // only when a strictly newer release exists. `behind` (main is ahead of this
+    // build's commit) is informational - it must NOT drive update_available, or a
+    // user on the latest release keeps reinstalling it in a loop while main moves on.
+    let update_available = release_is_newer(release.as_ref(), VERSION);
+    Ok(Status { release, main, behind, update_available, notes })
 }
 
 pub fn download_dir() -> std::path::PathBuf {
@@ -252,7 +262,7 @@ pub fn summary(s: &Status) -> Vec<String> {
     out.extend(s.notes.iter().map(|n| format!("note: {n}")));
     out.push(format!("Update available: {}", if s.update_available { "yes" } else { "no" }));
     if s.behind {
-        out.push("Reason: this build is not the newest commit on main".into());
+        out.push("Note: main has newer commits than this build; they ship in the next release.".into());
     }
     if let Some(name) = asset_name() {
         out.push(format!("Asset for this system: {name}"));
@@ -263,6 +273,22 @@ pub fn summary(s: &Status) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rel(tag: &str) -> Release {
+        Release { tag: tag.into(), url: String::new(), date: String::new(), assets: Vec::new() }
+    }
+
+    #[test]
+    fn update_only_for_a_newer_release_never_for_being_behind() {
+        // A newer release is an update.
+        assert!(release_is_newer(Some(&rel("v1.0.6")), "1.0.5"));
+        // Same release is NOT an update (this was the relaunch loop).
+        assert!(!release_is_newer(Some(&rel("v1.0.5")), "1.0.5"));
+        // An older release is not an update.
+        assert!(!release_is_newer(Some(&rel("v1.0.4")), "1.0.5"));
+        // No release at all is not an update.
+        assert!(!release_is_newer(None, "1.0.5"));
+    }
 
     #[test]
     fn version_compare() {

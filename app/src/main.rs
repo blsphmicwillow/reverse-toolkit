@@ -1236,6 +1236,11 @@ impl Toolkit {
             self.upd_msg = Some("No downloadable asset for this system.".into());
             return cx.notify();
         };
+        // Never reinstall the same (or older) release - that caused the relaunch loop.
+        if !s.release.as_ref().is_some_and(|r| update::newer(&r.tag, update::VERSION)) {
+            self.upd_msg = Some(format!("Already on the latest release ({}). Nothing to install.", update::VERSION));
+            return cx.notify();
+        }
         let Some(url) = s.release.as_ref().and_then(|r| r.assets.iter().find(|a| a.name == name)).map(|a| a.url.clone()) else {
             self.upd_msg = Some(format!(
                 "The latest release has no asset named {name}. Builds for main are under Actions: {BUILDS_URL}"
