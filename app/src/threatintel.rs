@@ -17,12 +17,8 @@ pub struct Report {
     pub lines: Vec<String>,
 }
 
-fn agent() -> ureq::Agent {
-    ureq::config::Config::builder()
-        .timeout_global(Some(Duration::from_secs(20)))
-        .user_agent("reverse-toolkit")
-        .build()
-        .into()
+fn agent() -> crate::net::Client {
+    crate::net::Client::new(Some(Duration::from_secs(20)))
 }
 
 fn is_cve(q: &str) -> bool {
@@ -35,13 +31,13 @@ fn is_cve(q: &str) -> bool {
 }
 
 /// Fetch a feed JSON (size-capped) and parse it.
-fn fetch_json(agent: &ureq::Agent, url: &str) -> Result<Value, String> {
-    let mut resp = agent.get(url).call().map_err(|e| format!("feed unreachable: {e}"))?;
+fn fetch_json(agent: &crate::net::Client, url: &str) -> Result<Value, String> {
+    let mut resp = agent.run(|a| a.get(url).call()).map_err(|e| format!("feed unreachable: {e}"))?;
     let body = resp.body_mut().with_config().limit(32 << 20).read_to_string().map_err(|e| e.to_string())?;
     serde_json::from_str(&body).map_err(|e| format!("bad feed JSON: {e}"))
 }
 
-fn kev_lookup(agent: &ureq::Agent, cve: &str, out: &mut Vec<String>) {
+fn kev_lookup(agent: &crate::net::Client, cve: &str, out: &mut Vec<String>) {
     let cve = cve.to_ascii_uppercase();
     out.push(format!("CISA KEV lookup for {cve}:"));
     let v = match fetch_json(agent, KEV_URL) {
@@ -63,7 +59,7 @@ fn kev_lookup(agent: &ureq::Agent, cve: &str, out: &mut Vec<String>) {
     }
 }
 
-fn feodo_lookup(agent: &ureq::Agent, ip: Ipv4Addr, out: &mut Vec<String>) {
+fn feodo_lookup(agent: &crate::net::Client, ip: Ipv4Addr, out: &mut Vec<String>) {
     out.push(format!("abuse.ch Feodo Tracker lookup for {ip}:"));
     let v = match fetch_json(agent, FEODO_URL) {
         Ok(v) => v,

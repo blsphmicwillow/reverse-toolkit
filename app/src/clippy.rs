@@ -28,35 +28,47 @@ fn cell(sheet: &RgbaImage, col: u32, row: u32) -> RgbaImage {
 
 /// Build a looping animated GIF for a named Clippy animation (e.g. "Idle1_1",
 /// "Thinking", "Greeting"). Returns None if the sheet, JSON or name is missing.
+#[cfg(test)]
 pub fn animation(name: &str) -> Option<Arc<Image>> {
+    reel(&[name])
+}
+
+/// Several animations played back to back as one loop (e.g. a rotation of idle moves),
+/// so Clippy keeps doing something instead of holding one pose. Unknown names are skipped;
+/// None only if none of them exist.
+pub fn reel(names: &[&str]) -> Option<Arc<Image>> {
     let sheet = sheet()?;
     let anims: serde_json::Value = serde_json::from_str(ANIMS_JSON).ok()?;
-    let frames = anims
-        .as_array()?
-        .iter()
-        .find(|a| a["Name"] == name)?
-        .get("Frames")?
-        .as_array()?;
-
     let mut buf: Vec<u8> = Vec::new();
+    let mut any = false;
     {
         let mut enc = GifEncoder::new(&mut buf);
         enc.set_repeat(Repeat::Infinite).ok()?;
-        let mut last: Option<RgbaImage> = None;
-        for f in frames {
-            // A null ImagesOffsets is a hold: repeat the previous frame.
-            let img = match (&f["ImagesOffsets"]).as_object() {
-                Some(o) => cell(sheet, o["Column"].as_u64()? as u32, o["Row"].as_u64()? as u32),
-                None => last.clone().unwrap_or_else(|| RgbaImage::new(CELL_W, CELL_H)),
+        for name in names {
+            let Some(frames) = anims.as_array()?.iter().find(|a| a["Name"] == *name).and_then(|a| a["Frames"].as_array()) else {
+                continue;
             };
-            last = Some(img.clone());
-            let ms = f["Duration"].as_u64().unwrap_or(100).max(10) as u32;
-            enc.encode_frame(Frame::from_parts(img, 0, 0, Delay::from_numer_denom_ms(ms, 1)))
-                .ok()?;
+            let mut last: Option<RgbaImage> = None;
+            for f in frames {
+                // A null ImagesOffsets is a hold: repeat the previous frame.
+                let img = match (&f["ImagesOffsets"]).as_object() {
+                    Some(o) => cell(sheet, o["Column"].as_u64()? as u32, o["Row"].as_u64()? as u32),
+                    None => last.clone().unwrap_or_else(|| RgbaImage::new(CELL_W, CELL_H)),
+                };
+                last = Some(img.clone());
+                let ms = f["Duration"].as_u64().unwrap_or(100).max(10) as u32;
+                enc.encode_frame(Frame::from_parts(img, 0, 0, Delay::from_numer_denom_ms(ms, 1))).ok()?;
+                any = true;
+            }
         }
     }
-    Some(Arc::new(Image::from_bytes(ImageFormat::Gif, buf)))
+    any.then(|| Arc::new(Image::from_bytes(ImageFormat::Gif, buf)))
 }
+
+/// What Clippy does while idle: the original idle set, rotated.
+pub const IDLE_REEL: &[&str] = &["Idle1_1", "IdleFingerTap", "IdleSideToSide", "IdleEyeBrowRaise", "IdleHeadScratch", "IdleAtom", "LookDown", "IdleRopePile"];
+/// While a reply is generating.
+pub const BUSY_REEL: &[&str] = &["Thinking", "Processing", "Writing"];
 
 // --- Conversation history, saved on this device only ---
 
@@ -113,5 +125,10 @@ mod tests {
             assert!(img.bytes().len() > 6, "{name} gif has data");
         }
         assert!(animation("NoSuchAnimation").is_none());
+        // every reel name must exist, or that move silently drops out of the loop
+        for name in IDLE_REEL.iter().chain(BUSY_REEL) {
+            assert!(animation(name).is_some(), "missing animation {name}");
+        }
+        assert!(reel(IDLE_REEL).is_some() && reel(BUSY_REEL).is_some());
     }
 }

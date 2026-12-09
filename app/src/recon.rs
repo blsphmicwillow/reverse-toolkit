@@ -28,18 +28,14 @@ fn ptr_name(ip: Ipv4Addr) -> String {
     format!("{}.{}.{}.{}.in-addr.arpa", o[3], o[2], o[1], o[0])
 }
 
-fn agent() -> ureq::Agent {
-    ureq::config::Config::builder()
-        .timeout_global(Some(Duration::from_secs(10)))
-        .user_agent("reverse-toolkit")
-        .build()
-        .into()
+fn agent() -> crate::net::Client {
+    crate::net::Client::new(Some(Duration::from_secs(10)))
 }
 
 /// One DNS-over-HTTPS question; returns the answer rdata strings.
-fn doh(agent: &ureq::Agent, name: &str, rtype: &str) -> Vec<String> {
+fn doh(agent: &crate::net::Client, name: &str, rtype: &str) -> Vec<String> {
     let url = format!("https://cloudflare-dns.com/dns-query?name={name}&type={rtype}");
-    let Ok(mut resp) = agent.get(&url).header("Accept", "application/dns-json").call() else {
+    let Ok(mut resp) = agent.run(|a| a.get(&url).header("Accept", "application/dns-json").call()) else {
         return Vec::new();
     };
     let Ok(v) = resp.body_mut().read_json::<Value>() else {
@@ -51,7 +47,7 @@ fn doh(agent: &ureq::Agent, name: &str, rtype: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn push_records(out: &mut Vec<String>, agent: &ureq::Agent, name: &str, rtype: &str, label: &str) {
+fn push_records(out: &mut Vec<String>, agent: &crate::net::Client, name: &str, rtype: &str, label: &str) {
     let recs = doh(agent, name, rtype);
     if recs.is_empty() {
         out.push(format!("{label:<8} (none)"));
@@ -63,11 +59,11 @@ fn push_records(out: &mut Vec<String>, agent: &ureq::Agent, name: &str, rtype: &
 }
 
 /// Probe HTTP(S): status line and the headers worth knowing for recon.
-fn http_probe(agent: &ureq::Agent, host: &str, out: &mut Vec<String>) {
+fn http_probe(agent: &crate::net::Client, host: &str, out: &mut Vec<String>) {
     let mut last_err = String::from("no response");
     for scheme in ["https", "http"] {
         let url = format!("{scheme}://{host}/");
-        match agent.get(&url).call() {
+        match agent.run(|a| a.get(&url).call()) {
             Ok(resp) => {
                 out.push(format!("{} -> HTTP {}", scheme.to_uppercase(), resp.status().as_u16()));
                 let h = resp.headers();

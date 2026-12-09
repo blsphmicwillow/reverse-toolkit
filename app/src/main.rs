@@ -17,6 +17,7 @@ mod functions;
 mod ioc;
 mod clippy;
 mod llm;
+mod net;
 mod recon;
 mod threatintel;
 mod office;
@@ -257,6 +258,9 @@ struct Toolkit {
     clippy_busy: bool,
     clippy_idle: Option<Arc<Image>>,  // real Clippy sprite, looping; None -> drawn fallback
     clippy_think: Option<Arc<Image>>, // shown while a reply is generating
+    clippy_live: Option<llm::Live>,   // the reply being generated: streamed text + stop flag
+    clippy_attach: Option<(String, String)>, // (title, body) sent with the next message
+    last_summary: Option<(String, String)>,  // last analysed file, for the attach button
     _job: Option<Task<()>>,
     _upd_job: Option<Task<()>>,
     _clippy_job: Option<Task<()>>,
@@ -355,8 +359,11 @@ impl Toolkit {
             clippy_model: None,
             clippy_status: String::new(),
             clippy_busy: false,
-            clippy_idle: clippy::animation("Idle1_1"),
-            clippy_think: clippy::animation("Thinking"),
+            clippy_idle: clippy::reel(clippy::IDLE_REEL),
+            clippy_think: clippy::reel(clippy::BUSY_REEL),
+            clippy_live: None,
+            clippy_attach: None,
+            last_summary: None,
             _job: None,
             _upd_job: None,
             _clippy_job: None,
@@ -415,6 +422,10 @@ impl Toolkit {
         self._job = Some(cx.spawn(async move |this, cx| {
             let res = cx.background_executor().spawn(async move { build_bundle(path) }).await;
             this.update(cx, |this, cx| {
+                if let Ok(b) = &res {
+                    let name = this.file.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    this.last_summary = Some((name, analysis_summary(b)));
+                }
                 this.view = View::Analysis(Some(res), tab);
                 cx.notify();
             })
@@ -522,6 +533,7 @@ impl Toolkit {
             "backspace" => drop(buf.pop()),
             "enter" if matches!(self.view, View::Crack) => return self.start_crack(cx),
             "enter" if matches!(self.view, View::Crypto) => return self.solve_crypto(cx),
+            "enter" if matches!(self.view, View::Clippy) && ks.modifiers.shift => buf.push('\n'),
             "enter" if matches!(self.view, View::Clippy) => return self.send_clippy(cx),
             "enter" if matches!(self.view, View::Recon) => return self.start_recon(cx),
             "enter" if matches!(self.view, View::ThreatIntel) => return self.start_ti(cx),
@@ -565,7 +577,7 @@ impl Toolkit {
             ("Exploit kit", "nav-exploit"),
             ("Recon (live)", "nav-recon"),
             ("Threat intel (live)", "nav-ti"),
-            ("Clippy (AI)", "nav-clippy"),
+            ("Clippy", "nav-clippy"),
             ("Engine coverage", "nav-cov"),
             ("Check updates", "nav-upd"),
             ("Settings", "nav-set"),
@@ -1511,11 +1523,46 @@ impl Toolkit {
 
     fn send_clippy(&mut self, cx: &mut Context<Self>) {
         let text = self.clippy_input.trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() || self.clippy_busy {
             return;
         }
         self.clippy_input.clear();
+        // an attached file analysis travels with this one message
+        let text = match self.clippy_attach.take() {
+            Some((title, body)) => format!("Attached: analysis of {title}\n```\n{}\n```\n\n{text}", body.chars().take(6000).collect::<String>()),
+            None => text,
+        };
         self.run_clippy(text, cx);
+    }
+
+    /// "+" in the chat box: attach the last analysed file to the next message.
+    fn attach_clippy(&mut self, cx: &mut Context<Self>) {
+        match self.last_summary.clone() {
+            Some(s) => self.clippy_attach = Some(s),
+            None => self.clippy_status = "Analyze a file first (Open file, then Analyze file); its summary can then be attached here.".into(),
+        }
+        cx.notify();
+    }
+
+    fn stop_clippy(&mut self, cx: &mut Context<Self>) {
+        if let Some(live) = &self.clippy_live {
+            live.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.clippy_status = "Stopping...".into();
+            cx.notify();
+        }
+    }
+
+    /// Drop the last answer and ask the same question again.
+    fn retry_clippy(&mut self, cx: &mut Context<Self>) {
+        if self.clippy_busy {
+            return;
+        }
+        if matches!(self.clippy_log.last(), Some((false, _))) {
+            self.clippy_log.pop();
+        }
+        if let Some((true, q)) = self.clippy_log.pop() {
+            self.run_clippy(q, cx);
+        }
     }
 
     /// Pipe a tool's result into Clippy: switch to the assistant and ask it to
@@ -1544,26 +1591,49 @@ impl Toolkit {
             Ok(e) => e,
             Err(e) => {
                 self.clippy_status = e;
+                // keep what they typed so nothing is lost
+                if self.clippy_input.is_empty() {
+                    self.clippy_input = text;
+                }
                 return cx.notify();
             }
         };
         self.clippy_log.push((true, text));
         clippy::save_history(&self.clippy_log);
         self.clippy_busy = true;
-        self.clippy_status = "Clippy is thinking (running locally)...".into();
+        self.clippy_status.clear();
+        let live = llm::Live::default();
+        self.clippy_live = Some(live.clone());
         let history = self.clippy_log.clone();
         cx.notify();
+
+        // repaint while tokens stream in; stops when the reply finishes
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            let keep = this
+                .update(cx, |this, cx| {
+                    cx.notify();
+                    this.clippy_busy
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
+            }
+        })
+        .detach();
+
         self._clippy_job = Some(cx.spawn(async move |this, cx| {
-            let res = cx.background_executor().spawn(async move { engine.reply(&history) }).await;
+            let res = cx.background_executor().spawn(async move { engine.reply_live(&history, &live) }).await;
             this.update(cx, |this, cx| {
                 this.clippy_busy = false;
+                this.clippy_live = None;
                 match res {
                     Ok(reply) => {
                         this.clippy_log.push((false, reply));
                         clippy::save_history(&this.clippy_log);
                         this.clippy_status.clear();
                     }
-                    Err(e) => this.clippy_status = format!("Clippy failed: {e}"),
+                    Err(e) => this.clippy_status = format!("Clippy: {e}"),
                 }
                 cx.notify();
             })
@@ -1571,7 +1641,6 @@ impl Toolkit {
         }));
     }
 
-    /// Erase the conversation from memory and from disk.
     fn forget_clippy(&mut self, cx: &mut Context<Self>) {
         self.clippy_log.clear();
         self.clippy_input.clear();
@@ -1662,88 +1731,189 @@ impl Toolkit {
     }
 
     fn render_clippy(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut convo = div().flex().flex_col().gap_2();
-        if self.clippy_log.is_empty() {
-            convo = convo.child(div().text_sm().text_color(rgb(th().muted)).child("It looks like you're reverse-engineering something. Ask me anything - I run entirely on your machine."));
-        }
-        for (is_user, text) in &self.clippy_log {
-            let (who, bg) = if *is_user { ("You", th().surface) } else { ("Clippy", th().panel) };
+        let generating = self.clippy_live.is_some(); // a reply, not a model download
+        let mut convo = div().flex().flex_col().gap_3();
+        if self.clippy_log.is_empty() && !generating {
             convo = convo.child(
                 div()
-                    .p_2()
-                    .rounded_md()
-                    .bg(rgb(bg))
+                    .pt_8()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_xs().text_color(rgb(th().accent)).child(who))
-                    .child(div().text_sm().text_color(rgb(th().text)).child(text.clone())),
+                    .child(div().text_lg().text_color(rgb(th().text_hi)).child("It looks like you're reverse-engineering something."))
+                    .child(div().text_sm().text_color(rgb(th().muted)).child("Ask about a binary, a file format, an encoding or some code. Use + to attach the last file you analysed.")),
             );
         }
-        let mascot = match if self.clippy_busy { &self.clippy_think } else { &self.clippy_idle } {
-            Some(sprite) => img(sprite.clone()).w(px(96.)).h(px(72.)).into_any_element(),
-            None => clippy_mascot(self.clippy_busy).into_any_element(),
+        let last_answer = self.clippy_log.iter().rposition(|(u, _)| !*u);
+        for (i, (is_user, text)) in self.clippy_log.iter().enumerate() {
+            let copy = text.clone();
+            let actions = div()
+                .flex()
+                .gap_3()
+                .text_xs()
+                .text_color(rgb(th().dim))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("cl-copy-{i}")))
+                        .cursor_pointer()
+                        .hover(|d| d.text_color(rgb(th().text_hi)))
+                        .child("Copy")
+                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+                )
+                .when(!*is_user && Some(i) == last_answer && !self.clippy_busy, |d| {
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("cl-retry-{i}")))
+                            .cursor_pointer()
+                            .hover(|d| d.text_color(rgb(th().text_hi)))
+                            .child("Retry")
+                            .on_click(cx.listener(|t, _, _, cx| t.retry_clippy(cx))),
+                    )
+                });
+            convo = convo.child(if *is_user {
+                div().flex().flex_col().items_end().gap_1().child(
+                    div().max_w(px(560.)).px_3().py_2().rounded_lg().bg(rgb(th().surface)).text_sm().text_color(rgb(th().text_hi)).child(text.clone()),
+                ).child(actions)
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(rgb(th().accent)).child("Clippy"))
+                    .child(div().text_sm().text_color(rgb(th().text)).child(text.clone()))
+                    .child(actions)
+            });
+        }
+        if generating {
+            let so_far = self.clippy_live.as_ref().and_then(|l| l.text.lock().ok().map(|t| t.clone())).unwrap_or_default();
+            convo = convo.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(rgb(th().accent)).child("Clippy"))
+                    .child(if so_far.is_empty() {
+                        div().text_sm().text_color(rgb(th().dim)).child("Thinking (running on this device)...")
+                    } else {
+                        div().text_sm().text_color(rgb(th().text)).child(format!("{so_far} |"))
+                    }),
+            );
+        }
+
+        // Clippy himself: the real sprite at 2x, animated (img only animates with an id)
+        let mascot = match if self.clippy_busy { (&self.clippy_think, "clippy-busy") } else { (&self.clippy_idle, "clippy-idle") } {
+            (Some(sprite), id) => img(sprite.clone()).id(id).w(px(248.)).h(px(186.)).into_any_element(),
+            (None, _) => clippy_mascot(self.clippy_busy).into_any_element(),
         };
+
+        let have_default = llm::resolve(None).is_ok();
+        let model = match self.clippy_model.as_deref() {
+            Some(p) => std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+            None if have_default => "Llama 3.2 1B".into(),
+            None => "no model yet".into(),
+        };
+        let input_view = if self.clippy_input.is_empty() {
+            div().text_sm().text_color(rgb(th().dim)).child("| Ask Clippy anything...")
+        } else {
+            let mut lines: Vec<String> = self.clippy_input.split('\n').map(str::to_string).collect();
+            if let Some(last) = lines.last_mut() {
+                last.push('|');
+            }
+            div().flex().flex_col().text_sm().text_color(rgb(th().text_hi)).children(lines.into_iter().map(|l| div().child(if l.is_empty() { " ".to_string() } else { l })))
+        };
+        let send = if generating {
+            button("clippy-stop", "Stop").bg(rgb(th().warn_bg)).on_click(cx.listener(|t, _, _, cx| t.stop_clippy(cx)))
+        } else {
+            button("clippy-send", "Send").bg(rgb(th().good_bg)).on_click(cx.listener(|t, _, _, cx| t.send_clippy(cx)))
+        };
+        let composer = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_xl()
+            .bg(rgb(th().panel))
+            .border_1()
+            .border_color(rgb(th().border))
+            .when_some(self.clippy_attach.as_ref(), |d, (title, _)| {
+                d.child(
+                    div().flex().child(
+                        button("clippy-unattach", format!("Attached: {title}  x"))
+                            .text_xs()
+                            .bg(rgb(th().surface_hi))
+                            .on_click(cx.listener(|t, _, _, cx| {
+                                t.clippy_attach = None;
+                                cx.notify();
+                            })),
+                    ),
+                )
+            })
+            .child(div().min_h(px(40.)).max_h(px(160.)).overflow_hidden().child(input_view))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(button("clippy-attach", "+").on_click(cx.listener(|t, _, _, cx| t.attach_clippy(cx))))
+                    .child(div().flex_1())
+                    .child(div().text_xs().text_color(rgb(th().dim)).child(format!("{model} - on this device")))
+                    .child(send),
+            );
+        let log_text: String = self.clippy_log.iter().map(|(u, t)| format!("{}: {t}", if *u { "You" } else { "Clippy" })).collect::<Vec<_>>().join("\n\n");
+
         div()
             .flex_1()
+            .min_h(px(0.))
             .flex()
             .flex_col()
             .child(
-                // Header
                 div()
                     .flex_none()
                     .px_4()
-                    .pt_4()
+                    .pt_3()
                     .pb_2()
                     .flex()
-                    .flex_col()
-                    .child(div().text_lg().text_color(rgb(th().text_hi)).child("Clippy - native assistant"))
-                    .child(div().text_sm().text_color(rgb(th().muted)).child("On-device LLM (candle, pure Rust). No cloud, no API; nothing leaves your machine. History is saved on this device only.")),
+                    .items_center()
+                    .gap_3()
+                    .child(div().text_lg().text_color(rgb(th().text_hi)).child("Clippy"))
+                    .child(div().text_xs().text_color(rgb(th().muted)).child("Runs on this device. Nothing leaves your machine; history is saved locally.")),
             )
             .child(
-                // Conversation (scrolls)
-                div().id("clippy").flex_1().overflow_y_scroll().px_4().pb_2().child(convo),
+                // conversation on the left, Clippy standing at the bottom right above the chat box
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .child(div().id("clippy").flex_1().min_w(px(0.)).overflow_y_scroll().px_4().pb_2().child(convo))
+                    .child(div().flex_none().w(px(260.)).flex().flex_col().justify_end().items_center().child(mascot)),
             )
             .when(!self.clippy_status.is_empty(), |d| {
                 d.child(div().flex_none().px_4().pb_1().text_sm().text_color(rgb(th().warn)).child(self.clippy_status.clone()))
             })
             .child(
-                // Clippy sits on top of the chat bar
                 div()
                     .flex_none()
                     .px_4()
-                    .pb_4()
+                    .pb_3()
                     .flex()
                     .flex_col()
-                    .child(div().pl_3().child(mascot))
+                    .gap_2()
+                    .child(composer)
                     .child(
-                        // The chat bar: input + Send
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .p_2()
-                            .rounded_lg()
-                            .bg(rgb(th().panel))
-                            .border_1()
-                            .border_color(rgb(th().accent))
-                            .child(div().flex_1().font_family(MONO).text_sm().text_color(rgb(th().text)).child(format!("{}|", self.clippy_input)))
-                            .child(button("clippy-send", "Send").bg(rgb(th().good_bg)).on_click(cx.listener(|t, _, _, cx| t.send_clippy(cx)))),
-                    )
-                    .child(
-                        // Secondary actions
-                        div()
-                            .pt_2()
                             .flex()
                             .flex_wrap()
+                            .items_center()
                             .gap_2()
-                            .child(button("clippy-dl", "Download model (~0.8 GB)").on_click(cx.listener(|t, _, _, cx| t.download_clippy_model(cx))))
+                            .when(!have_default, |d| d.child(button("clippy-dl", "Download model (~0.8 GB)").on_click(cx.listener(|t, _, _, cx| t.download_clippy_model(cx)))))
                             .child(button("clippy-pick", "Load .gguf...").on_click(cx.listener(|t, _, _, cx| t.pick_clippy_model(cx))))
                             .when(!self.clippy_log.is_empty(), |d| {
-                                d.child(button("clippy-forget", "Forget conversation").on_click(cx.listener(|t, _, _, cx| t.forget_clippy(cx))))
-                            }),
-                    )
-                    .child(div().pt_1().text_xs().text_color(rgb(th().dim)).child("Type or Ctrl+V, then Enter. Ported from felixrieseberg/clippy; the model runs locally.")),
+                                d.child(button("clippy-copy-all", "Copy chat").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(log_text.clone()))))
+                                    .child(button("clippy-forget", "New chat (erase history)").on_click(cx.listener(|t, _, _, cx| t.forget_clippy(cx))))
+                            })
+                            .child(div().flex_1())
+                            .child(div().text_xs().text_color(rgb(th().dim)).child("Enter to send, Shift+Enter for a new line, Ctrl+V to paste")),
+                    ),
             )
             .into_any_element()
     }
@@ -2055,6 +2225,7 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(1000.), px(680.))),
                 titlebar: Some(TitlebarOptions { title: Some("Reverse Toolkit".into()), ..Default::default() }),
                 app_id: Some("reverse-toolkit".into()),
                 ..Default::default()

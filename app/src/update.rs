@@ -42,15 +42,18 @@ pub struct Status {
 }
 
 fn get_json(path: &str) -> Result<Value, String> {
-    let mut req = ureq::get(&format!("https://api.github.com{path}"))
-        .header("User-Agent", UA)
-        .header("Accept", "application/vnd.github+json");
-    if let Ok(t) = std::env::var("GITHUB_TOKEN") {
-        if !t.trim().is_empty() {
-            req = req.header("Authorization", &format!("Bearer {t}"));
-        }
-    }
-    let mut resp = req.call().map_err(|e| match e {
+    let url = format!("https://api.github.com{path}");
+    let token = std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.trim().is_empty());
+    let client = crate::net::Client::new(Some(std::time::Duration::from_secs(20)));
+    let mut resp = client
+        .run(|a| {
+            let mut req = a.get(&url).header("User-Agent", UA).header("Accept", "application/vnd.github+json");
+            if let Some(t) = &token {
+                req = req.header("Authorization", &format!("Bearer {t}"));
+            }
+            req.call()
+        })
+        .map_err(|e| match e {
         ureq::Error::StatusCode(code) => format!("HTTP {code}"),
         e => format!("GitHub request failed: {e}"),
     })?;
@@ -178,7 +181,7 @@ pub fn download_dir() -> std::path::PathBuf {
 }
 
 pub fn download(url: &str, dest: &std::path::Path) -> Result<u64, String> {
-    let mut resp = ureq::get(url).header("User-Agent", UA).call().map_err(|e| format!("download failed: {e}"))?;
+    let mut resp = crate::net::Client::new(None).run(|a| a.get(url).header("User-Agent", UA).call()).map_err(|e| format!("download failed: {e}"))?;
     let bytes = resp.body_mut().with_config().limit(512 << 20).read_to_vec().map_err(|e| e.to_string())?;
     if let Some(dir) = dest.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;

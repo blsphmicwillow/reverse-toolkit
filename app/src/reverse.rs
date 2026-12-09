@@ -43,13 +43,18 @@ fn env(name: &str) -> Option<String> {
 }
 
 fn gh(path: &str, raw: bool) -> Result<String, String> {
-    let mut req = ureq::get(&format!("https://api.github.com{path}"))
-        .header("User-Agent", "reverse-toolkit")
-        .header("Accept", if raw { "application/vnd.github.raw" } else { "application/vnd.github+json" });
-    if let Some(t) = env("GITHUB_TOKEN") {
-        req = req.header("Authorization", &format!("Bearer {t}"));
-    }
-    let mut resp = req.call().map_err(|e| match e {
+    let url = format!("https://api.github.com{path}");
+    let token = env("GITHUB_TOKEN");
+    let client = crate::net::Client::new(Some(std::time::Duration::from_secs(30)));
+    let mut resp = client
+        .run(|a| {
+            let mut req = a.get(&url).header("Accept", if raw { "application/vnd.github.raw" } else { "application/vnd.github+json" });
+            if let Some(t) = &token {
+                req = req.header("Authorization", &format!("Bearer {t}"));
+            }
+            req.call()
+        })
+        .map_err(|e| match e {
         ureq::Error::StatusCode(403 | 429) => "GitHub rate limit hit; set GITHUB_TOKEN and retry".to_string(),
         ureq::Error::StatusCode(404) => "Repository not found (or private)".to_string(),
         e => format!("GitHub request failed: {e}"),
@@ -161,16 +166,9 @@ dependencies and build system, interfaces (CLI/API/UI), and how to verify it wor
 in plain prose with short lists where useful. No preamble.";
 
 fn claude(r: &Repo) -> Result<String, String> {
-    let mut req = ureq::post("https://api.anthropic.com/v1/messages")
-        .config()
-        .http_status_as_error(false)
-        .build()
-        .header("anthropic-version", "2026-10-21")
-        .header("anthropic-beta", "server-side-fallback-2026-07-01")
-        .header("content-type", "application/json");
-    req = match (env("ANTHROPIC_API_KEY"), env("ANTHROPIC_AUTH_TOKEN")) {
-        (Some(k), _) => req.header("x-api-key", &k),
-        (None, Some(t)) => req.header("Authorization", &format!("Bearer {t}")),
+    let auth = match (env("ANTHROPIC_API_KEY"), env("ANTHROPIC_AUTH_TOKEN")) {
+        (Some(k), _) => ("x-api-key", k),
+        (None, Some(t)) => ("Authorization", format!("Bearer {t}")),
         (None, None) => return Err("no credentials".into()),
     };
     let body = json!({
@@ -181,7 +179,19 @@ fn claude(r: &Repo) -> Result<String, String> {
         "system": SYSTEM,
         "messages": [{"role": "user", "content": context(r)}],
     });
-    let mut resp = req.send_json(&body).map_err(|e| format!("Claude request failed: {e}"))?;
+    let mut resp = crate::net::Client::new(None)
+        .run(|a| {
+            a.post("https://api.anthropic.com/v1/messages")
+                .config()
+                .http_status_as_error(false)
+                .build()
+                .header("anthropic-version", "2026-10-21")
+                .header("anthropic-beta", "server-side-fallback-2026-07-01")
+                .header("content-type", "application/json")
+                .header(auth.0, &auth.1)
+                .send_json(&body)
+        })
+        .map_err(|e| format!("Claude request failed: {e}"))?;
     let status = resp.status();
     let v: Value = resp.body_mut().read_json().map_err(|e| e.to_string())?;
     if !status.is_success() {

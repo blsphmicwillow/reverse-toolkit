@@ -29,10 +29,12 @@ impl Progress {
 }
 
 /// Clippy's persona, tuned for this app.
-pub const CLIPPY_SYSTEM: &str = "You are Clippy, the paperclip assistant, reborn inside reverse-toolkit \
-- a native reverse-engineering and security analysis app. You help with binaries, disassembly, \
-decompilation, cryptography, exploitation and malware triage. Be concise, friendly and a little cheeky, \
-but always technically correct. It looks like the user is reverse-engineering something; offer real help.";
+pub const CLIPPY_SYSTEM: &str = "You are Clippy, working as an AI assistant for a software engineer and \
+reverse engineer inside reverse-toolkit, a native reverse-engineering and security analysis app. You are \
+here to help tech-wise: binaries and file formats, disassembly and decompilation, debugging, networking, \
+cryptography, exploitation, malware triage, and writing or explaining code. Give direct, technically \
+correct answers. Show code, commands or byte layouts when they help. If you are not sure, say so instead \
+of guessing. Keep answers concise unless asked for detail.";
 
 // Built-in model: in Clippy's own list, ~0.8 GB, and a Llama GGUF candle loads cleanly.
 pub const DEFAULT_MODEL_URL: &str = "https://huggingface.co/unsloth/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf";
@@ -103,7 +105,7 @@ pub fn download_default_tracked(progress: &Progress) -> Result<Paths, String> {
 /// When `progress` is given, Content-Length seeds `total` and each chunk bumps `done`.
 fn fetch(url: &str, dest: &Path, progress: Option<&Progress>) -> Result<(), String> {
     let tmp = dest.with_extension("part");
-    let resp = ureq::get(url).header("User-Agent", "reverse-toolkit").call().map_err(|e| format!("download failed: {e}"))?;
+    let resp = crate::net::Client::new(None).run(|a| a.get(url).call()).map_err(|e| format!("download failed: {e}"))?;
     if let Some(p) = progress {
         if let Some(len) = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok()) {
             p.total.store(len, Ordering::Relaxed);
@@ -128,6 +130,14 @@ fn fetch(url: &str, dest: &Path, progress: Option<&Progress>) -> Result<(), Stri
     Ok(())
 }
 
+/// Shared with the UI while a reply is generating: the text so far (read on a timer to
+/// stream it into the chat) and a stop flag the Stop button sets.
+#[derive(Clone, Default)]
+pub struct Live {
+    pub text: Arc<std::sync::Mutex<String>>,
+    pub stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
 /// A loaded tokenizer bound to a GGUF path. Send + Sync, so it lives on the UI
 /// struct and generation runs on a background thread.
 pub struct Engine {
@@ -150,7 +160,14 @@ impl Engine {
     /// shortcut: the model is reloaded per call so turns never share a KV cache;
     /// context is carried by the prompt. Fine for a local 1B model; revisit if we
     /// want incremental decoding across turns.
+    #[cfg(test)]
     pub fn reply(&self, history: &[(bool, String)]) -> Result<String, String> {
+        self.reply_live(history, &Live::default())
+    }
+
+    /// As `reply`, publishing the text into `live` as it is generated and stopping early
+    /// when `live.stop` is set (the partial answer is kept).
+    pub fn reply_live(&self, history: &[(bool, String)], live: &Live) -> Result<String, String> {
         let prompt = build_prompt(history);
         let device = Device::Cpu;
         let mut file = std::fs::File::open(&self.gguf).map_err(|e| e.to_string())?;
@@ -169,11 +186,21 @@ impl Engine {
         let mut next = lp.sample(&logits).map_err(|e| e.to_string())?;
         let mut out = Vec::new();
         let mut pos = tokens.len();
-        for _ in 0..MAX_NEW_TOKENS {
+        let mut stopped = false;
+        for i in 0..MAX_NEW_TOKENS {
             if self.eos.contains(&next) {
                 break;
             }
+            if live.stop.load(Ordering::Relaxed) {
+                stopped = true;
+                break;
+            }
             out.push(next);
+            if i % 3 == 0 {
+                if let (Ok(t), Ok(mut slot)) = (self.tokenizer.decode(&out, true), live.text.lock()) {
+                    *slot = t;
+                }
+            }
             let input = Tensor::new(&[next], &device).map_err(|e| e.to_string())?.unsqueeze(0).map_err(|e| e.to_string())?;
             let logits = model.forward(&input, pos).map_err(|e| e.to_string())?.squeeze(0).map_err(|e| e.to_string())?;
             next = lp.sample(&logits).map_err(|e| e.to_string())?;
@@ -181,6 +208,9 @@ impl Engine {
         }
         let text = self.tokenizer.decode(&out, true).map_err(|e| e.to_string())?;
         let text = text.trim().to_string();
+        if stopped {
+            return if text.is_empty() { Err("Stopped.".into()) } else { Ok(format!("{text} [stopped]")) };
+        }
         if text.is_empty() {
             Err("the model produced no text".into())
         } else {
@@ -209,12 +239,22 @@ mod tests {
     #[test]
     fn prompt_has_persona_and_turns() {
         let p = build_prompt(&[(true, "hi".into()), (false, "hello".into()), (true, "what is ELF?".into())]);
-        assert!(p.contains("You are Clippy"));
+        assert!(p.contains("You are Clippy, working as an AI assistant for a software engineer"));
         assert!(p.starts_with("<|begin_of_text|>"));
         assert!(p.contains("<|start_header_id|>user<|end_header_id|>\n\nhi<|eot_id|>"));
         assert!(p.contains("<|start_header_id|>assistant<|end_header_id|>\n\nhello<|eot_id|>"));
         // ends ready for the assistant to speak
         assert!(p.ends_with("<|start_header_id|>assistant<|end_header_id|>\n\n"));
+    }
+
+    /// RT_FETCH_DIR=/tmp/x cargo test -- --ignored fetch_tokenizer --nocapture
+    #[test]
+    #[ignore]
+    fn fetch_tokenizer() {
+        let Ok(d) = std::env::var("RT_FETCH_DIR") else { return };
+        let t = std::time::Instant::now();
+        let r = fetch(DEFAULT_TOKENIZER_URL, &PathBuf::from(d).join("tokenizer.json"), None);
+        println!("fetch -> {r:?} in {:?}", t.elapsed());
     }
 
     #[test]
