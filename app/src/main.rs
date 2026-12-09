@@ -319,6 +319,8 @@ struct Toolkit {
     logo: Arc<Image>,
     clippy_input: String,
     clippy_log: Vec<(bool, String)>, // (is_user, text), oldest first
+    clippy_chat_id: String,          // id of the saved chat currently open
+    clippy_chats_open: bool,         // the saved-chats picker is open
     clippy_engine: Option<Arc<llm::Engine>>,
     clippy_model: Option<String>, // explicit .gguf path, else the default download
     clippy_menu: bool,            // model picker open
@@ -406,6 +408,7 @@ fn capped(v: &[String]) -> Vec<String> {
 
 impl Toolkit {
     fn new(cats: Vec<Category>, cx: &mut Context<Self>) -> Self {
+        let (chat_id, chat_log) = clippy::open_latest_chat();
         Toolkit {
             cats,
             selected: None,
@@ -475,7 +478,9 @@ impl Toolkit {
             settings: Settings::load(),
             logo: Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../assets/kultura.png").to_vec())),
             clippy_input: String::new(),
-            clippy_log: clippy::load_history(),
+            clippy_log: chat_log,
+            clippy_chat_id: chat_id,
+            clippy_chats_open: false,
             clippy_engine: None,
             clippy_model: None,
             clippy_menu: false,
@@ -2301,7 +2306,7 @@ impl Toolkit {
         };
         let system = self.clippy_system(&text);
         self.clippy_log.push((true, text));
-        clippy::save_history(&self.clippy_log);
+        clippy::save_chat(&self.clippy_chat_id, &self.clippy_log);
         self.clippy_busy = true;
         self.clippy_status.clear();
         let live = llm::Live::default();
@@ -2369,7 +2374,7 @@ impl Toolkit {
                 match res {
                     Ok(reply) => {
                         this.clippy_log.push((false, reply));
-                        clippy::save_history(&this.clippy_log);
+                        clippy::save_chat(&this.clippy_chat_id, &this.clippy_log);
                         this.clippy_status.clear();
                         if this.settings.clippy_sound {
                             clippy::chime(2); // a guaranteed "Clippy spoke" cue, independent of reply speed
@@ -2426,13 +2431,62 @@ impl Toolkit {
         s
     }
 
-    fn forget_clippy(&mut self, cx: &mut Context<Self>) {
+    /// Start a fresh chat. The current one is already saved on disk, so it stays in the list.
+    fn new_chat(&mut self, cx: &mut Context<Self>) {
         self.clippy_used = 0;
         self.clippy_log.clear();
         self.clippy_input.clear();
-        clippy::forget_history();
-        self.clippy_status = "Conversation erased from this device.".into();
+        self.clippy_chat_id = clippy::new_chat_id();
+        self.clippy_chats_open = false;
+        self.clippy_status = "New chat. Earlier chats are saved under Chats.".into();
         cx.notify();
+    }
+
+    /// Open a saved chat by id.
+    fn load_chat(&mut self, id: String, cx: &mut Context<Self>) {
+        self.clippy_log = clippy::load_chat(&id);
+        self.clippy_chat_id = id;
+        self.clippy_used = 0;
+        self.clippy_input.clear();
+        self.clippy_chats_open = false;
+        cx.notify();
+    }
+
+    /// Delete a saved chat. If it is the open one, start fresh.
+    fn delete_chat(&mut self, id: String, cx: &mut Context<Self>) {
+        clippy::delete_chat(&id);
+        if id == self.clippy_chat_id {
+            self.new_chat(cx);
+        }
+        cx.notify();
+    }
+
+    /// The saved-chats picker: every stored conversation, newest first, with open and delete.
+    fn clippy_chats_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let chats = clippy::list_chats();
+        let mut panel = div().id("clippy-chats-menu").flex().flex_col().gap_1().p_2().rounded_md().bg(rgb(th().surface)).border_1().border_color(rgb(th().border)).max_h(px(260.)).overflow_y_scroll();
+        if chats.is_empty() {
+            panel = panel.child(div().text_sm().text_color(rgb(th().muted)).p_1().child("No saved chats yet. Send a message to start one."));
+        }
+        for c in chats {
+            let open_id = c.id.clone();
+            let del_id = c.id.clone();
+            let current = c.id == self.clippy_chat_id;
+            panel = panel.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        button(SharedString::from(format!("chat-open-{}", c.id)), c.title.clone())
+                            .flex_1()
+                            .when(current, |b| b.bg(rgb(th().surface_hi)))
+                            .on_click(cx.listener(move |t, _, _, cx| t.load_chat(open_id.clone(), cx))),
+                    )
+                    .child(button(SharedString::from(format!("chat-del-{}", c.id)), "\u{2715}").on_click(cx.listener(move |t, _, _, cx| t.delete_chat(del_id.clone(), cx)))),
+            );
+        }
+        panel
     }
 
     /// The model picker: local Llama models (select or download) and Claude models with
@@ -2871,6 +2925,7 @@ impl Toolkit {
                     .flex_col()
                     .gap_2()
                     .when(self.clippy_menu, |d| d.child(self.clippy_model_menu(&installed, selected, cx)))
+                    .when(self.clippy_chats_open, |d| d.child(self.clippy_chats_menu(cx)))
                     .child(composer)
                     .child(
                         div()
@@ -2888,9 +2943,13 @@ impl Toolkit {
                                 }
                                 cx.notify();
                             })))
+                            .child(button("clippy-new-chat", "New chat").on_click(cx.listener(|t, _, _, cx| t.new_chat(cx))))
+                            .child(button("clippy-chats", format!("Chats ({})", clippy::list_chats().len())).when(self.clippy_chats_open, |b| b.bg(rgb(th().surface_hi))).on_click(cx.listener(|t, _, _, cx| {
+                                t.clippy_chats_open = !t.clippy_chats_open;
+                                cx.notify();
+                            })))
                             .when(!self.clippy_log.is_empty(), |d| {
                                 d.child(button("clippy-copy-all", "Copy chat").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(log_text.clone()))))
-                                    .child(button("clippy-forget", "New chat (erase history)").on_click(cx.listener(|t, _, _, cx| t.forget_clippy(cx))))
                             })
                             .child(div().flex_1())
                             .child(div().text_xs().text_color(rgb(th().dim)).child("Enter to send, Shift+Enter for a new line, Ctrl+V to paste")),

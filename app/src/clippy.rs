@@ -190,17 +190,112 @@ pub fn load_history() -> Vec<(bool, String)> {
         .unwrap_or_default()
 }
 
-/// Persist the conversation locally. Best-effort: a write failure is ignored so
-/// chatting never errors just because the disk is read-only.
-pub fn save_history(log: &[(bool, String)]) {
-    if let Some(p) = history_path() {
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Ok(s) = serde_json::to_string(log) {
-            let _ = std::fs::write(p, s);
+// --- Multiple saved conversations ---------------------------------------------------
+// Each chat is one JSON file under `clippy_chats/<id>.json`: {id, title, updated, log}.
+// Chatting always writes the current chat, so conversations accumulate instead of being
+// overwritten. The old single-file history is imported once as the first chat.
+
+/// Summary of a saved chat, for the picker.
+#[derive(Clone)]
+pub struct ChatMeta {
+    pub id: String,
+    pub title: String,
+    pub updated: u64,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn chats_dir() -> Option<PathBuf> {
+    crate::settings::config_path().map(|p| p.with_file_name("clippy_chats"))
+}
+
+fn chat_file(id: &str) -> Option<PathBuf> {
+    // id is our own millisecond timestamp (digits only); never a path.
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    chats_dir().map(|d| d.join(format!("{id}.json")))
+}
+
+/// A fresh chat id (millisecond timestamp).
+pub fn new_chat_id() -> String {
+    now_ms().to_string()
+}
+
+/// A chat's title: its first user line, trimmed, else "New chat".
+fn title_of(log: &[(bool, String)]) -> String {
+    log.iter()
+        .find(|(u, _)| *u)
+        .map(|(_, t)| t.lines().next().unwrap_or("").trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| if s.chars().count() > 44 { format!("{}...", s.chars().take(44).collect::<String>()) } else { s })
+        .unwrap_or_else(|| "New chat".into())
+}
+
+/// Write one chat. An empty log deletes the file instead (no blank chats pile up).
+pub fn save_chat(id: &str, log: &[(bool, String)]) {
+    let Some(path) = chat_file(id) else { return };
+    if log.is_empty() {
+        let _ = std::fs::remove_file(&path);
+        return;
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let v = serde_json::json!({"id": id, "title": title_of(log), "updated": now_ms(), "log": log});
+    let _ = std::fs::write(path, v.to_string());
+}
+
+/// Load one chat's messages.
+pub fn load_chat(id: &str) -> Vec<(bool, String)> {
+    chat_file(id)
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| serde_json::from_value(v["log"].clone()).ok())
+        .unwrap_or_default()
+}
+
+/// Every saved chat, newest first.
+pub fn list_chats() -> Vec<ChatMeta> {
+    let Some(dir) = chats_dir() else { return Vec::new() };
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            if let Some(v) = std::fs::read_to_string(e.path()).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) {
+                if let Some(id) = v["id"].as_str() {
+                    out.push(ChatMeta { id: id.to_string(), title: v["title"].as_str().unwrap_or("Chat").to_string(), updated: v["updated"].as_u64().unwrap_or(0) });
+                }
+            }
         }
     }
+    out.sort_by(|a, b| b.updated.cmp(&a.updated));
+    out
+}
+
+/// Delete one saved chat.
+pub fn delete_chat(id: &str) {
+    if let Some(p) = chat_file(id) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// Pick the chat to open at startup, migrating the old single history the first time.
+/// Returns (chat id, its messages).
+pub fn open_latest_chat() -> (String, Vec<(bool, String)>) {
+    if let Some(latest) = list_chats().into_iter().next() {
+        let log = load_chat(&latest.id);
+        return (latest.id, log);
+    }
+    // No chats yet: migrate the legacy single-file history, if any.
+    let legacy = load_history();
+    let id = new_chat_id();
+    if !legacy.is_empty() {
+        save_chat(&id, &legacy);
+        forget_history(); // moved into the chats store
+    }
+    (id, legacy)
 }
 
 /// Erase the saved conversation from the device.
@@ -235,6 +330,18 @@ mod tests {
     fn chime_plays() {
         chime(2);
         std::thread::sleep(std::time::Duration::from_millis(1600));
+    }
+
+    #[test]
+    fn chat_titles_and_ids() {
+        // Title is the first user line, truncated; empty log -> "New chat".
+        assert_eq!(title_of(&[(false, "hi".into()), (true, "What is a JWT?".into())]), "What is a JWT?");
+        assert_eq!(title_of(&[]), "New chat");
+        assert!(title_of(&[(true, "x".repeat(60))]).ends_with("..."));
+        // A fresh id is all digits; chat_file rejects a non-numeric id (path-safety).
+        let id = new_chat_id();
+        assert!(id.bytes().all(|b| b.is_ascii_digit()));
+        assert!(chat_file("../evil").is_none());
     }
 
     #[test]
