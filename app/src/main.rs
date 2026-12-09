@@ -9,6 +9,7 @@ mod catalog;
 mod crack;
 mod crypto;
 mod hashid;
+mod numbase;
 mod jwt;
 mod demangle;
 mod detect;
@@ -229,6 +230,7 @@ enum View {
     Terminal,
     Jwt,
     HashId,
+    NumBase,
     ThreatIntel,
     Coverage,
     Updates,
@@ -285,6 +287,8 @@ struct Toolkit {
     jwt_out: Option<Vec<String>>,
     hashid_input: String,
     hashid_out: Option<Vec<String>>,
+    numbase_input: String,
+    numbase_out: Option<Vec<String>>,
     func_sel: usize,
     ex_input: String,
     pending: Option<Tab>, // engine tab to open after the file picker returns
@@ -429,6 +433,8 @@ impl Toolkit {
             jwt_out: None,
             hashid_input: String::new(),
             hashid_out: None,
+            numbase_input: String::new(),
+            numbase_out: None,
             func_sel: 0,
             ex_input: String::new(),
             pending: None,
@@ -602,6 +608,7 @@ impl Toolkit {
             View::Crypto => Some(&mut self.crypto_input),
             View::Jwt => Some(&mut self.jwt_input),
             View::HashId => Some(&mut self.hashid_input),
+            View::NumBase => Some(&mut self.numbase_input),
             View::Exploit => Some(&mut self.ex_input),
             View::Recon => Some(&mut self.recon_input),
             View::PortScan => Some(&mut self.scan_input),
@@ -633,6 +640,7 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Jwt) && ks.modifiers.shift => buf.push('\n'),
             "enter" if matches!(self.view, View::Jwt) => return self.run_jwt(cx),
             "enter" if matches!(self.view, View::HashId) => return self.run_hashid(cx),
+            "enter" if matches!(self.view, View::NumBase) => return self.run_numbase(cx),
             "enter" if matches!(self.view, View::Clippy) && ks.modifiers.shift => buf.push('\n'),
             "enter" if matches!(self.view, View::Clippy) => return self.send_clippy(cx),
             "enter" if matches!(self.view, View::Recon) => return self.start_recon(cx),
@@ -642,7 +650,7 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Tls) => return self.start_tls(cx),
             "enter" if matches!(self.view, View::ThreatIntel) => return self.start_ti(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy | View::Jwt | View::HashId) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -686,6 +694,7 @@ impl Toolkit {
             ("TLS / certificate scan", "nav-tls"),
             ("JWT inspector", "nav-jwt"),
             ("Hash identifier", "nav-hashid"),
+            ("Base converter", "nav-numbase"),
             ("Threat intel (live)", "nav-ti"),
             ("Terminal (Arch / Kali)", "nav-term"),
             ("Clippy", "nav-clippy"),
@@ -706,6 +715,7 @@ impl Toolkit {
                 "nav-tls" => this.go(View::Tls, cx),
                 "nav-jwt" => this.go(View::Jwt, cx),
                 "nav-hashid" => this.go(View::HashId, cx),
+                "nav-numbase" => this.go(View::NumBase, cx),
                 "nav-ti" => this.go(View::ThreatIntel, cx),
                 "nav-term" => {
                     this.term.open();
@@ -2778,6 +2788,33 @@ impl Toolkit {
         cx.notify();
     }
 
+    fn run_numbase(&mut self, cx: &mut Context<Self>) {
+        self.numbase_out = Some(numbase::report(&self.numbase_input));
+        cx.notify();
+    }
+
+    fn render_numbase(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("numbase")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().flex_wrap().gap_2().child(self.back(cx)).child(button("run-numbase", "Convert (Enter)").bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.run_numbase(cx)))))
+            .child(div().text_lg().child("Base converter (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child("Read one integer in any base and show it as hex, decimal, octal and binary, as little- and big-endian bytes, and as ASCII. 128-bit."))
+            .child(heading("Type a number - 0x hex, 0o octal, 0b binary, NNh hex, or decimal, then Enter"))
+            .child(mono_block(vec![format!("{}|", self.numbase_input)]))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Example: 0x41424344  or  1094861636  or  -1"))
+            .when_some(self.numbase_out.clone(), |d, lines| {
+                let body = lines.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("numbase-clip", "Base convert", body, cx))).child(mono_block(lines))
+            })
+            .into_any_element()
+    }
+
     fn render_hashid(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("hashid")
@@ -3065,6 +3102,7 @@ impl Render for Toolkit {
             View::Crypto => self.render_crypto(cx),
             View::Jwt => self.render_jwt(cx),
             View::HashId => self.render_hashid(cx),
+            View::NumBase => self.render_numbase(cx),
             View::Exploit => self.render_exploit(cx),
             View::Recon => self.render_recon(cx),
             View::ThreatIntel => self.render_ti(cx),
