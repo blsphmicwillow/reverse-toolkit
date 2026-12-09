@@ -1,11 +1,20 @@
-//! Native ZIP/APK/JAR explorer: parse the central directory and triage mobile/Java archives
-//! (the first thing Apktool / JADX / MobSF / Androguard do before decompiling).
+//! Native ZIP/APK/JAR explorer: parse the central directory, extract entries (stored and
+//! deflate, size-capped), and triage mobile/Java/Office archives - decode the binary
+//! AndroidManifest, parse the DEX inside an APK, read a JAR manifest, and pull a VBA project
+//! out of an OOXML file. The pass Apktool / JADX / MobSF / Androguard / olevba start with.
+
+use std::io::Read;
+
+/// Largest entry we will inflate (zip-bomb guard).
+const MAX_EXTRACT: u64 = 64 << 20;
 
 pub struct Entry {
     pub name: String,
     pub comp_size: u64,
     pub uncomp_size: u64,
     pub method: &'static str,
+    local_off: u64,
+    method_id: u16,
 }
 
 pub struct Archive {
@@ -50,6 +59,7 @@ pub fn parse(data: &[u8], max_entries: usize) -> Result<Archive, String> {
         let nlen = u16(data, off + 28) as usize;
         let elen = u16(data, off + 30) as usize;
         let clen = u16(data, off + 32) as usize;
+        let local_off = u32(data, off + 42) as u64;
         let name = String::from_utf8_lossy(data.get(off + 46..off + 46 + nlen).unwrap_or(&[])).into_owned();
         names.push(name.clone());
         if entries.len() < max_entries {
@@ -65,6 +75,8 @@ pub fn parse(data: &[u8], max_entries: usize) -> Result<Archive, String> {
                     93 => "zstd",
                     _ => "other",
                 },
+                local_off,
+                method_id: method,
             });
         }
         off += 46 + nlen + elen + clen;
@@ -98,9 +110,154 @@ pub fn parse(data: &[u8], max_entries: usize) -> Result<Archive, String> {
     Ok(Archive { kind, entries, notes, total: count.max(names.len()) })
 }
 
+/// Extract one entry's bytes (stored or deflate), capped at MAX_EXTRACT. Untrusted input:
+/// every offset is checked, and inflation stops at the cap instead of trusting the header.
+pub fn extract(data: &[u8], e: &Entry) -> Result<Vec<u8>, String> {
+    let lo = e.local_off as usize;
+    if data.get(lo..lo + 4) != Some(b"PK\x03\x04") {
+        return Err(format!("{}: bad local header", e.name));
+    }
+    let le16 = |o: usize| data.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
+    let (nlen, elen) = (le16(lo + 26).ok_or("truncated")?, le16(lo + 28).ok_or("truncated")?);
+    let start = lo + 30 + nlen + elen;
+    let comp = data.get(start..start + e.comp_size as usize).ok_or_else(|| format!("{}: data runs past end of file", e.name))?;
+    match e.method_id {
+        0 => Ok(comp.iter().take(MAX_EXTRACT as usize).copied().collect()),
+        8 => {
+            let mut out = Vec::new();
+            flate2::read::DeflateDecoder::new(comp).take(MAX_EXTRACT).read_to_end(&mut out).map_err(|err| format!("{}: inflate failed: {err}", e.name))?;
+            Ok(out)
+        }
+        m => Err(format!("{}: compression method {m} not supported", e.name)),
+    }
+}
+
+fn find<'a>(a: &'a Archive, name: &str) -> Option<&'a Entry> {
+    a.entries.iter().find(|e| e.name == name)
+}
+
+/// Look inside the archive: what Apktool/MobSF/JADX/olevba show after unpacking.
+/// Returns titled sections of text lines.
+pub fn deep(data: &[u8], a: &Archive) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    // Android: binary manifest + DEX
+    if let Some(e) = find(a, "AndroidManifest.xml") {
+        match extract(data, e).and_then(|b| crate::axml::decode(&b)) {
+            Ok(m) => {
+                out.push(("Manifest analysis".into(), m.summary));
+                out.push(("AndroidManifest.xml (decoded)".into(), m.xml));
+            }
+            Err(err) => out.push(("AndroidManifest.xml".into(), vec![err])),
+        }
+    }
+    for e in a.entries.iter().filter(|e| e.name.ends_with(".dex")).take(8) {
+        let lines = match extract(data, e).and_then(|b| crate::dex::parse(&b, 2000)) {
+            Ok(info) => crate::dex::describe(&info, 400),
+            Err(err) => vec![err],
+        };
+        out.push((format!("{} (DEX inside archive)", e.name), lines));
+    }
+    // Java: manifest + main class + class count
+    if let Some(e) = find(a, "META-INF/MANIFEST.MF") {
+        if let Ok(b) = extract(data, e) {
+            let text = String::from_utf8_lossy(&b);
+            let mut lines: Vec<String> = text.lines().take(60).map(str::to_string).collect();
+            let classes = a.entries.iter().filter(|e| e.name.ends_with(".class")).count();
+            lines.push(format!("({classes} .class files in the archive)"));
+            out.push(("META-INF/MANIFEST.MF".into(), lines));
+        }
+    }
+    // Office OOXML with macros: vbaProject.bin is an OLE file holding the VBA project
+    for e in a.entries.iter().filter(|e| e.name.ends_with("vbaProject.bin")).take(2) {
+        let lines = match extract(data, e).and_then(|b| crate::office::parse(&b, 200)) {
+            Ok(doc) => crate::office::describe(&doc, 200),
+            Err(err) => vec![err],
+        };
+        out.push((format!("{} (VBA project)", e.name), lines));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A real zip with deflate-compressed entries, written with flate2 (no fixture files).
+    fn real_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        for (name, body) in files {
+            let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            enc.write_all(body).unwrap();
+            let comp = enc.finish().unwrap();
+            let lo = out.len() as u32;
+            out.extend(b"PK\x03\x04");
+            out.extend([20, 0, 0, 0, 8, 0, 0, 0, 0, 0]); // ver, flags, method=8, time, date
+            out.extend([0u8; 4]); // crc (not checked)
+            out.extend((comp.len() as u32).to_le_bytes());
+            out.extend((body.len() as u32).to_le_bytes());
+            out.extend((name.len() as u16).to_le_bytes());
+            out.extend(0u16.to_le_bytes());
+            out.extend(name.as_bytes());
+            out.extend(&comp);
+            cd.extend(b"PK\x01\x02");
+            cd.extend([20, 0, 20, 0, 0, 0, 8, 0, 0, 0, 0, 0]);
+            cd.extend([0u8; 4]);
+            cd.extend((comp.len() as u32).to_le_bytes());
+            cd.extend((body.len() as u32).to_le_bytes());
+            cd.extend((name.len() as u16).to_le_bytes());
+            cd.extend([0u8; 8]); // extra len, comment len, disk, internal attrs
+            cd.extend(0u32.to_le_bytes()); // ext attrs
+            cd.extend(lo.to_le_bytes());
+            cd.extend(name.as_bytes());
+        }
+        let cd_off = out.len() as u32;
+        out.extend(&cd);
+        out.extend(b"PK\x05\x06");
+        out.extend([0u8; 4]);
+        out.extend((files.len() as u16).to_le_bytes());
+        out.extend((files.len() as u16).to_le_bytes());
+        out.extend((cd.len() as u32).to_le_bytes());
+        out.extend(cd_off.to_le_bytes());
+        out.extend([0u8; 2]);
+        out
+    }
+
+    #[test]
+    fn extracts_and_decodes_a_real_apk() {
+        let manifest = crate::axml::tests::sample();
+        let zip = real_zip(&[("AndroidManifest.xml", &manifest), ("META-INF/MANIFEST.MF", b"Main-Class: com.x.Main\r\n")]);
+        let a = parse(&zip, 100).unwrap();
+        let body = extract(&zip, &a.entries[0]).unwrap();
+        assert_eq!(body, manifest, "deflate round-trip");
+        let sections = deep(&zip, &a);
+        let all: String = sections.iter().flat_map(|(t, l)| std::iter::once(t.clone()).chain(l.iter().cloned())).collect::<Vec<_>>().join("\n");
+        assert!(all.contains("Package:        com.evil.app"), "{all}");
+        assert!(all.contains("Main-Class: com.x.Main"), "{all}");
+    }
+
+    /// Manual check on a real file: RT_SAMPLE=/path/x.apk cargo test -- --ignored deep_on_sample --nocapture
+    #[test]
+    #[ignore]
+    fn deep_on_sample() {
+        let Ok(p) = std::env::var("RT_SAMPLE") else { return };
+        let d = std::fs::read(p).unwrap();
+        let a = parse(&d, 100_000).unwrap();
+        println!("{} - {} entries", a.kind, a.total);
+        for (t, l) in deep(&d, &a) {
+            println!("== {t}");
+            l.iter().take(25).for_each(|x| println!("{x}"));
+        }
+    }
+
+    #[test]
+    fn extract_rejects_bad_offsets() {
+        let zip = real_zip(&[("a.txt", b"hello")]);
+        let mut a = parse(&zip, 10).unwrap();
+        a.entries[0].local_off = 999_999;
+        assert!(extract(&zip, &a.entries[0]).is_err());
+    }
 
     // minimal zip: one stored entry "AndroidManifest.xml" + central dir + eocd
     fn apk_like() -> Vec<u8> {

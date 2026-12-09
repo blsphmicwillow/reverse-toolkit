@@ -26,8 +26,13 @@ tool's full scope; PROXY = a reasonable native stand-in, not the same capability
 - Packer/compiler/capability detection, YARA scanning, IOC + ATT&CK extraction,
   checksec. **FULL** for offline sample triage.
 
-## 4. Network analysis -> Packets
-- Offline pcap/pcapng parsing (link type, per-packet decode). **PARTIAL**.
+## 4. Network analysis -> Packets   [EXTENDED THIS PASS]
+- Offline pcap AND pcapng parsing (pcapng was claimed earlier but missing; now real:
+  SHB byte order, per-interface link types, EPB/SPB). Application layer decoded: DNS
+  queries and answers (A/AAAA/CNAME, NXDOMAIN, DNS over TCP), HTTP requests with Host
+  and User-Agent, HTTP responses, TLS ClientHello SNI. Rolled up into a deduplicated
+  "hosts and requests" list with Send to Clippy. Verified on real curl / 1.1.1.1
+  traffic. **FULL** for Zeek-style offline triage of saved captures.
 - Mismatch: Wireshark/tcpdump also do LIVE capture; this engine parses a saved capture
   file only. Live capture needs raw sockets / elevated privileges - not implemented.
 
@@ -44,19 +49,33 @@ tool's full scope; PROXY = a reasonable native stand-in, not the same capability
   Volatility/Autopsy-class tools; no memory-image or disk-image forensics.
 
 ## 7. Crypto and passwords -> Crack / Crypto
-- Hash cracker (dictionary + short incremental brute, md4/md5/sha1/sha2), RSA attacks
+- Hash cracker (dictionary + short incremental brute; MD5, SHA-1, SHA-256, SHA-512, NTLM), RSA attacks
   (trial, Fermat, Wiener) up to ~2^126. **PARTIAL / PROXY**.
 - Mismatch: Hashcat/John are GPU-scale with hundreds of modes; this is a small CPU
   cracker for CTF/teaching (documented shortcut). SageMath is general CAS - not ported.
+- CyberChef [EXTENDED THIS PASS]: added From Decimal / Chr(), From Binary, HTML entity
+  decode, Unescape (\x \u \u{} %u), Decode UTF-16LE (PowerShell -EncodedCommand), URL
+  encode, SHA-512, URL-safe Base64, and **Magic**: searches decode chains up to depth 3
+  and ranks recipes whose output reads as text, with one-click "Use".
 
 ## 8. Hardware, firmware, IoT -> Carve
 - Signature carving + entropy map (Binwalk-style) and a UEFI firmware scanner. **FULL**
   for extraction/triage; firmware emulation (FirmAE/Firmadyne) is not present. **PARTIAL**.
 
-## 9. Mobile -> Archive
-- APK/ZIP, DEX class parsing, OLE/Office triage. **PARTIAL**.
+## 9. Mobile -> Archive   [EXTENDED THIS PASS]
+- Archives are now unpacked, not just listed: stored/deflate extraction with a 64 MiB
+  zip-bomb cap. APK: the binary AndroidManifest (AXML) is decoded back to XML and
+  summarised MobSF-style (package, versions, SDK levels, permissions with dangerous ones
+  flagged, components with exported status, intent actions, debuggable / allowBackup /
+  cleartext flags). Each classes*.dex inside the APK is parsed. JAR: MANIFEST.MF and
+  class count. OOXML (.docm/.xlsm): vbaProject.bin is pulled out and analysed.
+- Office / olevba: VBA **source is now recovered** (FAT + mini-stream reading, MS-OVBA
+  decompression checked against the spec's own test vector, dir-stream module table),
+  with olevba-style AutoExec / Suspicious / IOC flags and Send to Clippy for
+  deobfuscation. **FULL** for olevba's static extraction.
 - Mismatch: JADX produces full Java source; this lists DEX classes/strings, not a Java
-  decompile. MobSF's dynamic analysis is not present.
+  decompile. MobSF's dynamic analysis is not present. No real APK was available to test
+  against locally; AXML decoding is covered by unit tests on a built manifest.
 
 ## 10. Fuzzing and vuln research -> Exploit
 - **PROXY / GAP**: fuzzers (AFL++, LibAFL, Honggfuzz, Syzkaller) do coverage-guided
@@ -96,4 +115,7 @@ framework (2), live capture (4), GPU cracking (7), full Java decompile (9), real
 (10), and live cloud posture (12). "Fully complete" for all 148 third-party tools is not
 achievable natively - each proxy row above would be its own sizeable engine. This pass
 closed the OSINT/recon gap (live DNS/HTTP) and the threat-intel gap (live CISA KEV +
-abuse.ch Feodo).
+abuse.ch Feodo). The following pass made archives actually unpack (APK manifest, DEX in
+APK, JAR, OOXML macros), recovered VBA source (olevba), added pcapng + DNS/HTTP/TLS-SNI,
+CyberChef Magic and deobfuscation ops, SHA-512 cracking, and fixed format detection for
+every non-executable file (it always said "Unknown").

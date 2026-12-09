@@ -163,7 +163,8 @@ pub fn analyze(path: &Path) -> Result<Report, String> {
     }
     let mut bitness = 0; // x86 decoder bitness, 0 = not x86
 
-    match Object::parse(&data) {
+    let parsed = Object::parse(&data);
+    match &parsed {
         Ok(Object::Elf(elf)) => {
             use goblin::elf::header::*;
             r.format = format!("ELF{} {}", if elf.is_64 { "64" } else { "32" }, et_to_str(elf.header.e_type));
@@ -258,17 +259,23 @@ pub fn analyze(path: &Path) -> Result<Report, String> {
             r.notes.push(format!("Slices: {}. Extract one with `lipo -thin` to analyze it.", arches.join(", ")));
         }
         Ok(Object::Archive(_)) => r.format = "ar archive (static library)".into(),
-        Ok(_) => {}
-        Err(e) => {
+        // goblin reports non-executables as Ok(Unknown), so both arms fall back to magic bytes
+        Ok(Object::Unknown(_)) | Err(_) => {
+            let err = parsed.as_ref().err().map(|e| e.to_string()).unwrap_or_default();
             let magic = data.get(..4).unwrap_or(&[]);
             r.format = match magic {
-                [0x50, 0x4b, 3, 4] => "ZIP container (APK / JAR / Office / archive)".into(),
+                [0x50, 0x4b, 3, 4] | [0x50, 0x4b, 5, 6] => "ZIP container (APK / JAR / Office / archive)".into(),
                 [0xca, 0xfe, 0xba, 0xbe] => "Java class file".into(),
                 [0x64, 0x65, 0x78, 0x0a] => "Android DEX".into(),
-                [0x7f, b'E', b'L', b'F'] | [b'M', b'Z', ..] => format!("Malformed executable ({e})"),
+                [0xd0, 0xcf, 0x11, 0xe0] => "OLE compound file (Office 97-2003 / MSI / MSG)".into(),
+                [0x0a, 0x0d, 0x0d, 0x0a] => "pcapng network capture".into(),
+                [0xa1, 0xb2, 0xc3, 0xd4] | [0xd4, 0xc3, 0xb2, 0xa1] | [0xa1, 0xb2, 0x3c, 0x4d] | [0x4d, 0x3c, 0xb2, 0xa1] => "pcap network capture".into(),
+                [0x03, 0x00, 0x08, 0x00] => "Android binary XML (AndroidManifest)".into(),
+                [0x7f, b'E', b'L', b'F'] | [b'M', b'Z', ..] if !err.is_empty() => format!("Malformed executable ({err})"),
                 _ => r.format,
             };
         }
+        Ok(_) => {}
     }
 
     if let Some(entry) = r.entry {

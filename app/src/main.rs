@@ -2,6 +2,7 @@
 
 mod analyze;
 mod archive;
+mod axml;
 mod callgraph;
 mod carve;
 mod catalog;
@@ -85,6 +86,7 @@ struct Bundle {
     data: Vec<u8>, // empty when the file is bigger than KEEP_DATA_MAX
     pcap: Option<Result<pcap::Capture, String>>, // Some only when the file is a pcap
     archive: Option<Result<archive::Archive, String>>, // Some only when the file is a zip/apk
+    archive_deep: Vec<(String, Vec<String>)>,          // manifest/DEX/JAR/VBA found inside the archive
 }
 
 /// A compact, Clippy-ready summary of a file analysis: the fields most useful for
@@ -149,7 +151,15 @@ fn build_bundle(path: PathBuf) -> Result<Bundle, String> {
     let yara = yara::scan(&data, yara::RULES);
     let secrets = secrets::scan(&data, 500);
     let pcap = pcap::is_pcap(&data).then(|| pcap::parse(&data, 1000));
-    let archive = archive::is_zip(&data).then(|| archive::parse(&data, 1000));
+    let archive = archive::is_zip(&data).then(|| archive::parse(&data, 100_000));
+    let archive_deep = match &archive {
+        Some(Ok(a)) => archive::deep(&data, a),
+        _ if axml::is_axml(&data) => match axml::decode(&data) {
+            Ok(m) => vec![("Manifest analysis".into(), m.summary), ("AndroidManifest.xml (decoded)".into(), m.xml)],
+            Err(e) => vec![("AndroidManifest.xml".into(), vec![e])],
+        },
+        _ => Vec::new(),
+    };
     let dex = dex::is_dex(&data).then(|| dex::parse(&data, 2000));
     let office = office::is_ole(&data).then(|| office::parse(&data, 500));
     let uefi = uefi::is_firmware(&data).then(|| uefi::scan(&data, 200));
@@ -157,7 +167,7 @@ fn build_bundle(path: PathBuf) -> Result<Bundle, String> {
     if data.len() > KEEP_DATA_MAX {
         data = Vec::new();
     }
-    Ok(Bundle { report, det, carve, emap, yara, secrets, funcs, cg, dex, office, uefi, ioc, emu, data, pcap, archive })
+    Ok(Bundle { report, det, carve, emap, yara, secrets, funcs, cg, dex, office, uefi, ioc, emu, data, pcap, archive, archive_deep })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -218,6 +228,7 @@ struct Toolkit {
     status: Option<String>,
     chef_input: String,
     recipe: Vec<Op>,
+    chef_magic: Option<Vec<(Vec<Op>, String)>>, // last Magic run, None until the button is pressed
     crack_input: String,
     crack_algo: crack::Algo,
     crack_out: Option<String>,
@@ -317,6 +328,7 @@ impl Toolkit {
             status: None,
             chef_input: String::new(),
             recipe: Vec::new(),
+            chef_magic: None,
             crack_input: String::new(),
             crack_algo: crack::Algo::Md5,
             crack_out: None,
@@ -755,8 +767,8 @@ impl Toolkit {
             Tab::Carve => self.tab_carve(b),
             Tab::Yara => self.tab_yara(b),
             Tab::Secrets => self.tab_secrets(b),
-            Tab::Packets => self.tab_packets(b),
-            Tab::Archive => self.tab_archive(b),
+            Tab::Packets => self.tab_packets(b, cx),
+            Tab::Archive => self.tab_archive(b, cx),
         };
         let name = b.report.path.rsplit(['/', '\\']).next().unwrap_or("file").to_string();
         pane.child(top)
@@ -1061,9 +1073,9 @@ impl Toolkit {
         div().flex().flex_col().gap_2().child(heading(format!("Hardcoded secrets (Gitleaks-style) - {}", b.secrets.len()))).child(mono_block(lines)).into_any_element()
     }
 
-    fn tab_packets(&self, b: &Bundle) -> AnyElement {
+    fn tab_packets(&self, b: &Bundle, cx: &mut Context<Self>) -> AnyElement {
         match &b.pcap {
-            None => mono_block(vec!["Not a pcap file. Open a .pcap capture to decode packets.".into()]).into_any_element(),
+            None => mono_block(vec!["Not a capture. Open a .pcap or .pcapng file to decode packets.".into()]).into_any_element(),
             Some(Err(e)) => mono_block(vec![e.clone()]).into_any_element(),
             Some(Ok(cap)) => {
                 let pkts: Vec<String> = cap.packets.iter().take(MAX_ROWS).map(|p| format!("{:>6}  {}", p.no, p.summary)).collect();
@@ -1072,6 +1084,15 @@ impl Toolkit {
                     .flex_col()
                     .gap_2()
                     .child(heading(format!("{} capture - {} packets", cap.link, cap.total)))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .child(heading(format!("Hosts and requests: DNS / HTTP / TLS SNI ({})", cap.app.len())))
+                            .when(!cap.app.is_empty(), |d| d.child(self.clippy_btn("clippy-pcap", "Network capture (DNS/HTTP/TLS)", cap.app.join("\n"), cx))),
+                    )
+                    .child(mono_block(if cap.app.is_empty() { vec!["(no DNS, HTTP or TLS ClientHello seen)".into()] } else { capped(&cap.app) }))
                     .child(heading(format!("Conversations ({})", cap.convs.len())))
                     .child(mono_block(capped(&cap.convs)))
                     .child(heading("Packets"))
@@ -1081,7 +1102,17 @@ impl Toolkit {
         }
     }
 
-    fn tab_archive(&self, b: &Bundle) -> AnyElement {
+    fn tab_archive(&self, b: &Bundle, cx: &mut Context<Self>) -> AnyElement {
+        let deep: Vec<gpui::Div> = {
+            b.archive_deep.iter().enumerate().map(|(i, (t, lines))| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().flex().gap_2().items_center().child(heading(t.clone())).child(self.clippy_btn(format!("clippy-deep-{i}"), t, lines.join("\n"), cx)))
+                    .child(mono_block(lines.clone()))
+            }).collect()
+        };
         if let Some(dex) = &b.dex {
             return match dex {
                 Err(e) => mono_block(vec![e.clone()]).into_any_element(),
@@ -1103,12 +1134,17 @@ impl Toolkit {
                     .flex_col()
                     .gap_2()
                     .child(heading(format!("{} - OLE compound file", doc.kind)))
+                    .when(!doc.macros.is_empty(), |d| {
+                        let src: String = doc.macros.iter().map(|(n, s)| format!("' module {n}\n{s}")).collect::<Vec<_>>().join("\n");
+                        d.child(self.clippy_btn("clippy-vba", "VBA macros (olevba)", src, cx))
+                    })
                     .child(mono_block(office::describe(doc, MAX_ROWS)))
-                    .child(div().text_xs().text_color(rgb(th().dim)).child("OLE stream list only: mini streams are not extracted and VBA source is not decompiled. Macro module names come from directory entries next to the VBA storage."))
+                    .child(div().text_xs().text_color(rgb(th().dim)).child("Streams, VBA source recovered from the compressed project (MS-OVBA), and olevba-style AutoExec / Suspicious / IOC flags. Macros are never run."))
                     .into_any_element(),
             };
         }
         match &b.archive {
+            None if !b.archive_deep.is_empty() => div().flex().flex_col().gap_2().children(deep).into_any_element(),
             None => mono_block(vec!["Not a ZIP/APK/JAR/DEX/OLE. Open a .apk, .jar, .zip, .dex, .doc, .xls or OOXML file.".into()]).into_any_element(),
             Some(Err(e)) => mono_block(vec![e.clone()]).into_any_element(),
             Some(Ok(a)) => {
@@ -1122,13 +1158,14 @@ impl Toolkit {
                     .child(heading(format!("{} - {} entries", a.kind, a.total)))
                     .when(!a.notes.is_empty(), |d| d.child(div().text_sm().text_color(rgb(th().warn)).children(a.notes.iter().map(|n| div().child(format!("- {n}"))))))
                     .child(mono_block(entries))
+                    .children(deep)
                     .into_any_element()
             }
         }
     }
 
     fn render_crack(&self, cx: &mut Context<Self>) -> AnyElement {
-        let algos = [crack::Algo::Md5, crack::Algo::Sha1, crack::Algo::Sha256, crack::Algo::Ntlm];
+        let algos = [crack::Algo::Md5, crack::Algo::Sha1, crack::Algo::Sha256, crack::Algo::Sha512, crack::Algo::Ntlm];
         let mut picker = div().flex().gap_1();
         for a in algos {
             let active = self.crack_algo == a;
@@ -1841,6 +1878,13 @@ impl Toolkit {
             (Op::Md5, "MD5"),
             (Op::Sha1, "SHA-1"),
             (Op::Sha256, "SHA-256"),
+            (Op::Sha512, "SHA-512"),
+            (Op::UrlEncode, "URL Encode"),
+            (Op::FromDecimal, "From Decimal / Chr()"),
+            (Op::FromBinary, "From Binary"),
+            (Op::HtmlEntityDecode, "HTML Entity Decode"),
+            (Op::Unescape, "Unescape \\x \\u %u"),
+            (Op::DecodeUtf16Le, "Decode UTF-16LE (PowerShell)"),
         ];
         let mut palette = div().flex().flex_wrap().gap_1();
         for (op, label) in ops {
@@ -1893,6 +1937,31 @@ impl Toolkit {
             .child(palette)
             .child(heading("Recipe"))
             .child(recipe)
+            .child(
+                div().flex().gap_2().items_center().child(heading("Magic (auto-detect encoding layers)")).child(button("magic", "Run Magic").on_click(cx.listener(|this, _, _, cx| {
+                    let input = this.chef_input.clone();
+                    this.chef_magic = Some(transforms::magic(input.as_bytes(), 8));
+                    cx.notify();
+                }))),
+            )
+            .when_some(self.chef_magic.as_ref(), |d, found| {
+                if found.is_empty() {
+                    return d.child(div().text_sm().text_color(rgb(th().dim)).child("Magic found no decoding chain that yields readable text."));
+                }
+                d.children(found.iter().enumerate().map(|(i, (ops, preview))| {
+                    let names = ops.iter().map(|o| o.name()).collect::<Vec<_>>().join(" > ");
+                    let ops = ops.clone();
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(button(format!("magic-use-{i}"), "Use").on_click(cx.listener(move |this, _, _, cx| {
+                            this.recipe = ops.clone();
+                            cx.notify();
+                        })))
+                        .child(div().text_sm().font_family(MONO).child(format!("{names}  =>  {preview}")))
+                }))
+            })
             .child(heading(input_label))
             .child(mono_block(self.chef_input.lines().take(40).map(|l| l.to_string()).chain(std::iter::once("|".into()))))
             .child(div().flex().gap_2().items_center().child(heading("Output")).child(self.clippy_btn("chef-clip", "CyberChef output", out_text.clone(), cx)))
@@ -2006,3 +2075,24 @@ fn main() {
     });
 }
 
+
+#[cfg(test)]
+mod bundle_tests {
+    /// The window's load path on real files: RT_SAMPLES="a.jar b.pcapng" cargo test -- --ignored bundle_on_samples --nocapture
+    #[test]
+    #[ignore]
+    fn bundle_on_samples() {
+        let Ok(list) = std::env::var("RT_SAMPLES") else { return };
+        for p in list.split_whitespace() {
+            let b = super::build_bundle(p.into()).unwrap_or_else(|e| panic!("{p}: {e}"));
+            println!(
+                "{p}: format={} archive={} deep_sections={} pcap_app={} office_macros={}",
+                b.report.format,
+                b.archive.as_ref().map(|a| a.is_ok()).unwrap_or(false),
+                b.archive_deep.len(),
+                b.pcap.as_ref().and_then(|c| c.as_ref().ok()).map(|c| c.app.len()).unwrap_or(0),
+                b.office.as_ref().and_then(|o| o.as_ref().ok()).map(|o| o.macros.len()).unwrap_or(0),
+            );
+        }
+    }
+}

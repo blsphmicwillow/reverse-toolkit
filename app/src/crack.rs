@@ -1,16 +1,17 @@
 //! Native hash cracker (Hashcat / John the Ripper style): dictionary + short incremental brute
-//! for MD5, SHA-1, SHA-256 and NTLM. Pure Rust, runs off the UI thread.
+//! for MD5, SHA-1, SHA-256, SHA-512 and NTLM. Pure Rust, runs off the UI thread.
 
 use md4::Md4;
 use md5::Md5;
 use sha1::Sha1;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Algo {
     Md5,
     Sha1,
     Sha256,
+    Sha512,
     Ntlm,
 }
 
@@ -20,6 +21,7 @@ impl Algo {
             Algo::Md5 => "MD5",
             Algo::Sha1 => "SHA-1",
             Algo::Sha256 => "SHA-256",
+            Algo::Sha512 => "SHA-512",
             Algo::Ntlm => "NTLM",
         }
     }
@@ -34,6 +36,7 @@ pub fn hash(algo: Algo, word: &str) -> String {
         Algo::Md5 => hex(&Md5::digest(word.as_bytes())),
         Algo::Sha1 => hex(&Sha1::digest(word.as_bytes())),
         Algo::Sha256 => hex(&Sha256::digest(word.as_bytes())),
+        Algo::Sha512 => hex(&Sha512::digest(word.as_bytes())),
         Algo::Ntlm => {
             let utf16: Vec<u8> = word.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
             hex(&Md4::digest(&utf16))
@@ -116,6 +119,7 @@ mod tests {
         assert_eq!(hash(Algo::Md5, "password"), "5f4dcc3b5aa765d61d8327deb882cf99");
         assert_eq!(hash(Algo::Sha1, "abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
         assert_eq!(hash(Algo::Ntlm, "password"), "8846f7eaee8fb117ad06bdd830b7586c");
+        assert!(hash(Algo::Sha512, "abc").starts_with("ddaf35a193617aba"));
     }
 
     #[test]
