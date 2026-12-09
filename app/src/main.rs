@@ -2,6 +2,7 @@
 
 mod analyze;
 mod archive;
+mod callgraph;
 mod carve;
 mod catalog;
 mod crack;
@@ -71,6 +72,7 @@ struct Bundle {
     yara: Vec<yara::Match>,
     secrets: Vec<secrets::Finding>,
     funcs: Vec<functions::Function>,
+    cg: callgraph::CallGraph, // call graph over `funcs`
     dex: Option<Result<dex::DexInfo, String>>, // Some only when the file is a DEX
     office: Option<Result<office::Document, String>>, // Some only when the file is an OLE document
     uefi: Option<uefi::Firmware>, // Some only when the file holds UEFI firmware volumes
@@ -119,16 +121,18 @@ fn build_bundle(path: PathBuf) -> Result<Bundle, String> {
     let dex = dex::is_dex(&data).then(|| dex::parse(&data, 2000));
     let office = office::is_ole(&data).then(|| office::parse(&data, 500));
     let uefi = uefi::is_firmware(&data).then(|| uefi::scan(&data, 200));
+    let cg = callgraph::build(&data, &funcs);
     if data.len() > KEEP_DATA_MAX {
         data = Vec::new();
     }
-    Ok(Bundle { report, det, carve, emap, yara, secrets, funcs, dex, office, uefi, ioc, emu, data, pcap, archive })
+    Ok(Bundle { report, det, carve, emap, yara, secrets, funcs, cg, dex, office, uefi, ioc, emu, data, pcap, archive })
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Overview,
     Functions,
+    CallGraph,
     Disasm,
     Emulate,
     Strings,
@@ -143,6 +147,7 @@ enum Tab {
 const TABS: &[(Tab, &str)] = &[
     (Tab::Overview, "Overview"),
     (Tab::Functions, "Functions"),
+    (Tab::CallGraph, "Call graph"),
     (Tab::Disasm, "Disassembly"),
     (Tab::Emulate, "Emulate"),
     (Tab::Strings, "Strings"),
@@ -584,6 +589,7 @@ impl Toolkit {
         let body = match tab {
             Tab::Overview => self.tab_overview(b),
             Tab::Functions => self.tab_functions(b, cx),
+            Tab::CallGraph => self.tab_callgraph(b, cx),
             Tab::Disasm => mono_block(capped(&b.report.disasm)).into_any_element(),
             Tab::Emulate => self.tab_emulate(b),
             Tab::Strings => mono_block(capped(&b.report.strings)).into_any_element(),
@@ -629,6 +635,89 @@ impl Toolkit {
             .child(mono_block(capped(&r.exports.iter().map(|s| pretty_sym(s)).collect::<Vec<_>>())))
             .child(heading("Hex (first 512 bytes)"))
             .child(mono_block(r.hex.clone()))
+            .into_any_element()
+    }
+
+    fn tab_callgraph(&self, b: &Bundle, cx: &mut Context<Self>) -> AnyElement {
+        if b.funcs.is_empty() {
+            return mono_block(vec!["No functions discovered, so no call graph.".into()]).into_any_element();
+        }
+        let cg = &b.cg;
+        let n = b.funcs.len();
+        let roots = (0..n).filter(|&i| cg.is_root(i)).count();
+        let leaves = (0..n).filter(|&i| cg.is_leaf(i)).count();
+        let recursive = (0..n).filter(|&i| cg.is_recursive(i)).count();
+        let mut summary = vec![
+            format!("Functions   {n}"),
+            format!("Call edges  {}", cg.edges),
+            format!("Roots       {roots}   (no callers - entry points / unreferenced)"),
+            format!("Leaves      {leaves}   (call nothing)"),
+            format!("Recursive   {recursive}"),
+        ];
+        summary.extend(cg.notes.iter().cloned());
+
+        // Most-called functions (by number of callers).
+        let mut by_callers: Vec<usize> = (0..n).collect();
+        by_callers.sort_by_key(|&i| std::cmp::Reverse(cg.nodes[i].callers.len()));
+        let hot: Vec<usize> = by_callers.into_iter().filter(|&i| !cg.nodes[i].callers.is_empty()).take(20).collect();
+
+        let row = |this_sel: usize, i: usize, prefix: String| {
+            let name = pretty_sym(&b.funcs[i].name);
+            let addr = b.funcs[i].addr;
+            div()
+                .id(SharedString::from(format!("cg-{prefix}-{i}")))
+                .px_1()
+                .min_h(px(14.))
+                .cursor_pointer()
+                .when(i == this_sel, |d| d.bg(rgb(th().surface)).text_color(rgb(th().text_hi)))
+                .hover(|d| d.bg(rgb(th().hover)))
+                .on_click(cx.listener(move |t, _, _, cx| {
+                    t.func_sel = i;
+                    cx.notify();
+                }))
+                .child(format!("{prefix}{addr:>#12x}  {name}"))
+        };
+
+        let sel = self.func_sel.min(n - 1);
+        let mut hot_block = div().flex().flex_none().flex_col().p_2().rounded_md().bg(rgb(th().panel)).text_xs().font_family(MONO);
+        if hot.is_empty() {
+            hot_block = hot_block.child(div().child("(no resolved call targets)".to_string()));
+        }
+        for &i in &hot {
+            hot_block = hot_block.child(row(sel, i, format!("{:>4}x  ", cg.nodes[i].callers.len())));
+        }
+
+        let sel_name = pretty_sym(&b.funcs[sel].name);
+        let callees = &cg.nodes[sel].callees;
+        let callers = &cg.nodes[sel].callers;
+        let mut callee_block = div().flex().flex_none().flex_col().p_2().rounded_md().bg(rgb(th().panel)).text_xs().font_family(MONO);
+        if callees.is_empty() {
+            callee_block = callee_block.child(div().child("(calls nothing resolved)".to_string()));
+        }
+        for &i in callees.iter().take(MAX_ROWS) {
+            callee_block = callee_block.child(row(sel, i, "-> ".into()));
+        }
+        let mut caller_block = div().flex().flex_none().flex_col().p_2().rounded_md().bg(rgb(th().panel)).text_xs().font_family(MONO);
+        if callers.is_empty() {
+            caller_block = caller_block.child(div().child("(no resolved callers)".to_string()));
+        }
+        for &i in callers.iter().take(MAX_ROWS) {
+            caller_block = caller_block.child(row(sel, i, "<- ".into()));
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(heading("Call graph summary (GraphFunctionCalls)"))
+            .child(mono_block(summary))
+            .child(heading("Most-called functions (click to inspect)"))
+            .child(hot_block)
+            .child(heading(format!("Selected: {sel_name} @ {:#x}", b.funcs[sel].addr)))
+            .child(heading(format!("Calls ({})", callees.len())))
+            .child(callee_block)
+            .child(heading(format!("Called by ({})", callers.len())))
+            .child(caller_block)
             .into_any_element()
     }
 

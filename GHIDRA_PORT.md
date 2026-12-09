@@ -16,6 +16,7 @@ Status key: [x] done and tested  ·  [~] partial/approximate  ·  [ ] not starte
 - [x] Disassembly, x86/x64 (`analyze`, `functions`) - Disassembler
 - [x] Function discovery: symbols + prologue sweep (`functions`) - FunctionID-ish
 - [x] Cross-references / callers (`functions::callers`) - xref navigation
+- [x] **Whole-program call graph** (`callgraph`) - GraphFunctionCalls / FunctionGraph
 - [~] Decompiler, pseudo-C (`functions::pseudo_c`) - Decompiler (approximate)
 - [x] Micro-emulator (`emu`) - SystemEmulation (subset)
 - [x] Strings, ASCII + UTF-16 (`analyze`) - Base strings
@@ -33,8 +34,7 @@ Status key: [x] done and tested  ·  [~] partial/approximate  ·  [ ] not starte
 - [x] **Symbol demangling: Itanium C++ + Rust legacy (`demangle`)** - GnuDemangler
 
 ## Next up (feasible, ordered by value)
-1. [ ] Whole-program **call graph** (roots, leaves, most-called, depth) - GraphFunctionCalls / FunctionGraph
-2. [ ] **MSVC demangler** (`?name@class@@...`) - MicrosoftDemangler
+1. [ ] **MSVC demangler** (`?name@class@@...`) - MicrosoftDemangler
 3. [ ] **Data cross-references** (which code reads a given data address/string) - xref to data
 4. [ ] **Function signatures / FID**: hash function bytes, match a small known-library DB - FunctionID
 5. [ ] **Relocation + PLT/GOT resolution** so indirect calls name the imported function
