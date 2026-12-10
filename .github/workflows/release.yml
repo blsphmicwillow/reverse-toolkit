@@ -185,7 +185,12 @@ jobs:
             categories: [security, devel]
             desc: "Native Rust reverse engineering and security toolkit"
             EOF
-            pkg create -M +MANIFEST -r stage -o .
+            cat > +PLIST <<EOF
+            /usr/local/bin/reverse-toolkit
+            /usr/local/share/applications/reverse-toolkit.desktop
+            /usr/local/share/icons/hicolor/256x256/apps/reverse-toolkit.png
+            EOF
+            pkg create -m . -p +PLIST -r stage -o .
             mv reverse-toolkit-*.pkg reverse-toolkit-freebsd-x86_64.pkg
       - uses: actions/upload-artifact@v4
         if: always()

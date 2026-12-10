@@ -1,6 +1,6 @@
 # Maintainer: blsphmicwillow
 pkgname=reverse-toolkit
-pkgver=1.1.6
+pkgver=1.1.7
 pkgrel=1
 pkgdesc="Native Rust reverse engineering and security toolkit"
 arch=('x86_64')
