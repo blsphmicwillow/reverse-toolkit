@@ -32,6 +32,9 @@ hmac = "0.12"
 getrandom = "0.2"
 # Pure-Rust SAT backend for the bit-vector symbolic solver.
 varisat = "0.2"
+# GCP service-account JWT RS256 signing.
+rsa = { version = "0.9", features = ["sha2"] }
+base64 = "0.22"
 # Clippy sound effects (OGG Vorbis), played through the OS audio device
 rodio = { version = "0.23", default-features = false, features = ["playback", "vorbis"] }
 goblin = "0.10"

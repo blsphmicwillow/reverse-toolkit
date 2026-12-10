@@ -2,7 +2,13 @@
 //! credentials, Azure profiles, Kubernetes kubeconfigs and Docker auth, plus a project scan for
 //! exposed key material. The offline part of Prowler / ScoutSuite / Trivy; secrets are redacted.
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use hmac::{Hmac, Mac};
+use rsa::pkcs1v15::SigningKey;
+use rsa::pkcs8::DecodePrivateKey;
+use rsa::signature::{SignatureEncoding, Signer};
+use rsa::RsaPrivateKey;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -340,7 +346,7 @@ pub fn live_gcp() -> Vec<String> {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return vec!["GCP ADC is not JSON.".into()] };
     let kind = v["type"].as_str().unwrap_or("");
     if kind == "service_account" {
-        return vec!["GCP ADC is a service_account; JWT RS256 signing is not implemented yet. Use an authorized_user ADC (gcloud auth application-default login) for the live project check.".into()];
+        return gcp_service_account(&v);
     }
     if kind != "authorized_user" {
         return vec![format!("Unsupported GCP ADC type {kind:?}.")];
@@ -369,6 +375,13 @@ pub fn live_gcp() -> Vec<String> {
             return lines;
         }
     };
+    gcp_projects(&agent, &token, &mut lines);
+    lines.push(String::new());
+    lines.push("Read-only: token refresh and project listing. Tokens are never printed.".into());
+    lines
+}
+
+fn gcp_projects(agent: &crate::net::Client, token: &str, lines: &mut Vec<String>) {
     match agent.run(|a| a.get("https://cloudresourcemanager.googleapis.com/v1/projects?filter=lifecycleState%3AACTIVE").header("authorization", &format!("Bearer {token}")).call()) {
         Ok(mut r) => {
             let text = r.body_mut().with_config().limit(4 << 20).read_to_string().unwrap_or_default();
@@ -384,8 +397,56 @@ pub fn live_gcp() -> Vec<String> {
         }
         Err(e) => lines.push(format!("Project request failed: {e}")),
     }
+}
+
+fn b64url(data: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(data)
+}
+
+fn gcp_service_account(v: &serde_json::Value) -> Vec<String> {
+    let email = v["client_email"].as_str().unwrap_or("");
+    let pem = v["private_key"].as_str().unwrap_or("");
+    let token_uri = v["token_uri"].as_str().unwrap_or("https://oauth2.googleapis.com/token");
+    let mut lines = vec!["GCP live projects (service_account JWT RS256)".to_string()];
+    let Ok(key) = RsaPrivateKey::from_pkcs8_pem(pem) else {
+        lines.push("Could not decode the service-account private key.".into());
+        return lines;
+    };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let header = b64url(br#"{"alg":"RS256","typ":"JWT"}"#);
+    let claims = serde_json::json!({
+        "iss": email,
+        "scope": "https://www.googleapis.com/auth/cloud-platform",
+        "aud": token_uri,
+        "iat": now,
+        "exp": now + 3600
+    });
+    let Ok(claims_json) = serde_json::to_vec(&claims) else { return vec!["JWT claims failed".into()] };
+    let claims = b64url(&claims_json);
+    let signing = SigningKey::<Sha256>::new(key);
+    let signature = signing.sign(format!("{header}.{claims}").as_bytes());
+    let jwt = format!("{header}.{claims}.{}", b64url(&signature.to_vec()));
+    let body = format!("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion={}", pe(&jwt));
+    let agent = crate::net::Client::new(Some(Duration::from_secs(20)));
+    let token = match agent.run(|a| a.post(token_uri).header("content-type", "application/x-www-form-urlencoded").send(body.as_str())) {
+        Ok(mut r) => {
+            let text = r.body_mut().with_config().limit(1 << 20).read_to_string().unwrap_or_default();
+            match serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["access_token"].as_str().map(str::to_string)) {
+                Some(t) => t,
+                None => {
+                    lines.push("Token response did not contain access_token.".into());
+                    return lines;
+                }
+            }
+        }
+        Err(e) => {
+            lines.push(format!("Token request failed: {e}"));
+            return lines;
+        }
+    };
+    gcp_projects(&agent, &token, &mut lines);
     lines.push(String::new());
-    lines.push("Read-only: token refresh and project listing. Tokens are never printed.".into());
+    lines.push("Read-only: signed JWT exchange and project listing. Private keys and tokens are never printed.".into());
     lines
 }
 
@@ -565,6 +626,11 @@ mod tests {
         let k = signing_key("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "20150830", "us-east-1", "iam");
         let hex: String = k.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(hex, "c4afb1cc5771d871763a393e44b703571b55cc28424d1a5e86da6ed3c154a4b9");
+    }
+
+    #[test]
+    fn jwt_header_encoding() {
+        assert_eq!(b64url(br#"{"alg":"RS256","typ":"JWT"}"#), "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9");
     }
 
     #[test]
