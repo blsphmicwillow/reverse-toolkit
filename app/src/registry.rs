@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::path::Path;
 
 const BASE: usize = 0x1000;
 const MAX_KEYS: usize = 6000;
@@ -306,6 +307,80 @@ pub fn hive_len(data: &[u8]) -> Option<usize> {
     (n > BASE && n <= data.len()).then_some(n)
 }
 
+/// Apply one LOG1/LOG2 transaction log to a hive image. The log entry header is 40 bytes,
+/// followed by dirty-page references (offset, size) and then the page bytes in the same order.
+/// Hashes are not verified in this pass; sequence numbers and bounds are.
+pub fn replay_log(hive: &[u8], log: &[u8]) -> Result<Vec<u8>, String> {
+    if hive.len() < BASE + 0x20 || hive.get(..4) != Some(b"regf") {
+        return Err("not a registry hive".into());
+    }
+    if log.len() < 0x240 || log.get(..4) != Some(b"HvLE") {
+        return Err("not a registry transaction log (no HvLE header)".into());
+    }
+    let mut out = hive.to_vec();
+    let mut off = 0x200usize;
+    let mut applied = 0usize;
+    while off + 40 <= log.len() {
+        if log.get(off..off + 4) != Some(b"HvLE") {
+            break;
+        }
+        let size = u32le(log, off + 4) as usize;
+        let pages = u32le(log, off + 20) as usize;
+        if size < 40 || off.checked_add(size).map(|e| e > log.len()).unwrap_or(true) {
+            break;
+        }
+        let refs = off + 40;
+        let mut data = refs + pages * 8;
+        if pages > 4096 || data > off + size {
+            break;
+        }
+        for i in 0..pages {
+            let poff = u32le(log, refs + i * 8) as usize;
+            let psize = u32le(log, refs + i * 8 + 4) as usize;
+            if psize == 0 || data.checked_add(psize).map(|e| e > off + size).unwrap_or(true) {
+                break;
+            }
+            let dst = BASE + poff;
+            if dst.checked_add(psize).map(|e| e <= out.len()).unwrap_or(false) {
+                out[dst..dst + psize].copy_from_slice(&log[data..data + psize]);
+                applied += 1;
+            }
+            data += psize;
+        }
+        off += (size + 0x1ff) & !0x1ff;
+    }
+    if applied == 0 {
+        return Err("log contains no applicable dirty pages".into());
+    }
+    Ok(out)
+}
+
+fn log_path(path: &Path, suffix: &str) -> Option<std::path::PathBuf> {
+    let name = path.file_name()?.to_string_lossy();
+    Some(path.with_file_name(format!("{name}.{suffix}")))
+}
+
+/// Parse a hive after replaying sibling `.LOG1`/`.LOG2` files when the base block is dirty.
+pub fn parse_with_logs(data: &[u8], path: &Path, max_keys: usize) -> Result<Report, String> {
+    let mut patched = data.to_vec();
+    let mut logs = 0usize;
+    if data.len() >= 12 && u32le(data, 4) != u32le(data, 8) {
+        for suffix in ["LOG1", "LOG2"] {
+            let Some(p) = log_path(path, suffix) else { continue };
+            let Ok(log) = std::fs::read(&p) else { continue };
+            if let Ok(next) = replay_log(&patched, &log) {
+                patched = next;
+                logs += 1;
+            }
+        }
+    }
+    let mut report = parse(&patched, max_keys)?;
+    if logs > 0 {
+        report.notes.push(format!("replayed {logs} transaction log(s)"));
+    }
+    Ok(report)
+}
+
 pub fn parse(data: &[u8], max_keys: usize) -> Result<Report, String> {
     if data.len() < BASE + 0x20 || data.get(..4) != Some(b"regf") {
         return Err("not a Windows registry hive (no regf header)".into());
@@ -525,6 +600,47 @@ mod tests {
         assert_eq!(sid_string(&sid).as_deref(), Some("S-1-5-32"));
         let admin = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0];
         assert_eq!(sid_string(&admin).as_deref(), Some("S-1-5-32-544"));
+    }
+
+    #[test]
+    fn replays_dirty_page_log() {
+        let hive = sample_hive();
+        let mut log = vec![0u8; 0x400];
+        log[..4].copy_from_slice(b"HvLE");
+        log[4..8].copy_from_slice(&1u32.to_le_bytes());
+        log[0x200..0x204].copy_from_slice(b"HvLE");
+        log[0x204..0x208].copy_from_slice(&0x200u32.to_le_bytes());
+        log[0x214..0x218].copy_from_slice(&1u32.to_le_bytes());
+        log[0x228..0x22c].copy_from_slice(&0x20u32.to_le_bytes());
+        log[0x22c..0x230].copy_from_slice(&4u32.to_le_bytes());
+        log[0x230..0x234].copy_from_slice(b"TEST");
+        let out = replay_log(&hive, &log).expect("replay");
+        assert_eq!(&out[BASE + 0x20..BASE + 0x24], b"TEST");
+        assert!(replay_log(&hive, b"not a log").is_err());
+    }
+
+    #[test]
+    fn replays_sibling_transaction_log() {
+        let dir = std::env::temp_dir().join(format!("rt-hive-log-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let hive_path = dir.join("SYSTEM");
+        let mut hive = sample_hive();
+        hive[4..8].copy_from_slice(&2u32.to_le_bytes());
+        hive[8..12].copy_from_slice(&1u32.to_le_bytes());
+        std::fs::write(&hive_path, &hive).unwrap();
+        let mut log = vec![0u8; 0x400];
+        log[..4].copy_from_slice(b"HvLE");
+        log[4..8].copy_from_slice(&1u32.to_le_bytes());
+        log[0x200..0x204].copy_from_slice(b"HvLE");
+        log[0x204..0x208].copy_from_slice(&0x200u32.to_le_bytes());
+        log[0x214..0x218].copy_from_slice(&1u32.to_le_bytes());
+        log[0x228..0x22c].copy_from_slice(&0x600u32.to_le_bytes());
+        log[0x22c..0x230].copy_from_slice(&4u32.to_le_bytes());
+        log[0x230..0x234].copy_from_slice(b"TEST");
+        std::fs::write(dir.join("SYSTEM.LOG1"), &log).unwrap();
+        let r = parse_with_logs(&hive, &hive_path, 100).expect("parse with logs");
+        assert!(r.notes.iter().any(|n| n.contains("replayed 1")), "{:?}", r.notes);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

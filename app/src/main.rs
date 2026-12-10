@@ -146,6 +146,7 @@ const BUILTIN_GROUPS: &[&str] = &["Analysis", "Encoding and crypto", "Network", 
 enum ExtSource {
     BlackArch,
     Kali,
+    All,
 }
 
 fn builtin_matches(b: &Builtin, q: &str) -> bool {
@@ -314,7 +315,7 @@ fn build_bundle(path: PathBuf) -> Result<Bundle, String> {
     let dex = dex::is_dex(&data).then(|| dex::parse(&data, 2000));
     let dotnet = dotnet::is_dotnet(&data).then(|| dotnet::parse(&data, 6000));
     let evtx = evtx::is_evtx(&data).then(|| evtx::parse(&data, 3000));
-    let registry = data.starts_with(b"regf").then(|| registry::parse(&data, 6000));
+    let registry = data.starts_with(b"regf").then(|| registry::parse_with_logs(&data, &path, 6000));
     let office = office::is_ole(&data).then(|| office::parse(&data, 500));
     let uefi = uefi::is_firmware(&data).then(|| uefi::scan(&data, 200));
     let cg = callgraph::build(&data, &funcs);
@@ -1748,22 +1749,37 @@ impl Toolkit {
                     .child(div().text_color(rgb(th().dim)).child(n.to_string())),
             );
         }
-        side = side.child(heading("EXTENDED").pt_3());
-        for (label, src, n) in [
-            ("BlackArch tools", ExtSource::BlackArch, self.ext_blackarch.len()),
-            ("Kali tools", ExtSource::Kali, self.ext_kali.len()),
-        ] {
-            let active = matches!(self.view, View::Extended(s) if s == src);
-            let id = match src { ExtSource::BlackArch => "ext-blackarch", ExtSource::Kali => "ext-kali" };
+        side = side.child(heading("EXTENDED CATEGORIES").pt_3());
+        let total_ext = self.ext_blackarch.len() + self.ext_kali.len();
+        side = side.child(
+            button("ext-all", format!("All extended tools  ({total_ext})"))
+                .bg(rgb(if matches!(self.view, View::Extended(ExtSource::All)) && self.ext_category.is_none() { th().surface_hi } else { th().nav }))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.ext_page = 0;
+                    this.ext_category = None;
+                    this.ext_mapped_only = false;
+                    this.ext_reference_only = false;
+                    this.go(View::Extended(ExtSource::All), cx);
+                })),
+        );
+        let mut ext_counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        for t in self.ext_blackarch.iter().chain(self.ext_kali.iter()) {
+            *ext_counts.entry(t.category.clone()).or_default() += 1;
+        }
+        let mut ext_counts: Vec<(String, usize)> = ext_counts.into_iter().collect();
+        ext_counts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        for (i, (cat, n)) in ext_counts.iter().enumerate() {
+            let c = cat.clone();
+            let active = self.ext_category.as_ref() == Some(cat) && matches!(self.view, View::Extended(_));
             side = side.child(
-                button(id, format!("{label}  ({n})"))
+                button(SharedString::from(format!("side-ext-cat-{i}")), format!("{cat}  ({n})"))
                     .bg(rgb(if active { th().surface_hi } else { th().nav }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.ext_page = 0;
-                        this.ext_category = None;
+                        this.ext_category = Some(c.clone());
                         this.ext_mapped_only = false;
                         this.ext_reference_only = false;
-                        this.go(View::Extended(src), cx);
+                        this.go(View::Extended(ExtSource::All), cx);
                     })),
             );
         }
@@ -1854,9 +1870,10 @@ impl Toolkit {
     }
 
     fn render_extended(&self, src: ExtSource, cx: &mut Context<Self>) -> AnyElement {
-        let (title, all) = match src {
-            ExtSource::BlackArch => ("BlackArch tools", &self.ext_blackarch),
-            ExtSource::Kali => ("Kali tools", &self.ext_kali),
+        let (title, all): (&str, Vec<&catalog::ExtTool>) = match src {
+            ExtSource::BlackArch => ("BlackArch tools", self.ext_blackarch.iter().collect()),
+            ExtSource::Kali => ("Kali tools", self.ext_kali.iter().collect()),
+            ExtSource::All => ("All extended tools", self.ext_blackarch.iter().chain(self.ext_kali.iter()).collect()),
         };
         let q = self.query.to_lowercase();
         let mut cats: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
@@ -1867,6 +1884,7 @@ impl Toolkit {
         cat_list.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
         let hits: Vec<&catalog::ExtTool> = all
             .iter()
+            .copied()
             .filter(|t| q.is_empty() || t.tool.name.to_lowercase().contains(&q) || t.tool.desc.to_lowercase().contains(&q) || t.category.to_lowercase().contains(&q))
             .filter(|t| self.ext_category.as_ref().map_or(true, |c| &t.category == c))
             .filter(|t| !self.ext_mapped_only || t.tool.engine.is_some())
@@ -1877,6 +1895,17 @@ impl Toolkit {
         let page = self.ext_page.min(pages.saturating_sub(1));
         let mapped = hits.iter().filter(|t| t.tool.engine.is_some()).count();
         let mut top = div().flex().flex_wrap().gap_2().items_center().child(self.back(cx));
+        for (label, source) in [("All sources", ExtSource::All), ("BlackArch", ExtSource::BlackArch), ("Kali", ExtSource::Kali)] {
+            let active = src == source;
+            top = top.child(
+                button(SharedString::from(format!("ext-src-{label}")), label)
+                    .when(active, |d| d.bg(rgb(th().good_bg)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ext_page = 0;
+                        this.go(View::Extended(source), cx);
+                    })),
+            );
+        }
         if pages > 1 {
             top = top
                 .child(button("ext-prev", "<- Prev").on_click(cx.listener(|this, _, _, cx| {

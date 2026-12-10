@@ -24,8 +24,8 @@ pub fn list() -> Vec<String> {
         }
         rows.sort();
         rows.insert(0, format!("{:>7}  {:<24} {:<40} {}", "pid", "comm", "rss", "cmdline"));
-        if rows.len() > 400 {
-            rows.truncate(400);
+        if rows.len() > 2000 {
+            rows.truncate(2000);
         }
         rows
     }
