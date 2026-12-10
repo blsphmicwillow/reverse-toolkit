@@ -251,6 +251,7 @@ impl<R: std::io::Read> std::io::Read for Progress<'_, R> {
 
 /// Unpack the distro tarball into `root`, dropping its single top directory.
 #[cfg(target_os = "linux")]
+#[cfg(target_os = "linux")]
 fn unpack(d: Distro, src: impl std::io::Read + Send, root: &std::path::Path) -> Result<(), String> {
     use std::io::BufReader;
     use std::os::unix::fs::PermissionsExt;
@@ -452,6 +453,7 @@ mod tests {
     /// A tiny tarball shaped like the real ones: unpacks without its top directory, keeps
     /// hard links working, keeps read-only directories writable for us, skips escapes.
     #[test]
+    #[cfg(target_os = "linux")]
     fn unpacks_distro_tarballs() {
         let mut b = tar::Builder::new(Vec::new());
         let mut h = tar::Header::new_gnu();

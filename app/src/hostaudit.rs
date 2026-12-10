@@ -174,6 +174,7 @@ pub fn scan() -> Report {
 }
 
 fn authorized_keys() -> (usize, usize, Vec<(String, String)>) {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let mut files = vec![Path::new("/root/.ssh/authorized_keys").to_path_buf()];
     if let Ok(rd) = fs::read_dir("/home") {
@@ -188,11 +189,13 @@ fn authorized_keys() -> (usize, usize, Vec<(String, String)>) {
         let Ok(text) = fs::read_to_string(&p) else { continue };
         seen += 1;
         count += text.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')).count();
+        #[cfg(unix)]
         if let Ok(m) = fs::metadata(&p) {
             if m.permissions().mode() & 0o022 != 0 {
                 issues.push((p.display().to_string(), "authorized_keys is group/world writable".into()));
             }
         }
+        #[cfg(unix)]
         if let Some(dir) = p.parent() {
             if let Ok(m) = fs::metadata(dir) {
                 if m.permissions().mode() & 0o022 != 0 {

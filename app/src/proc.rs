@@ -2,11 +2,14 @@
 //! threads, file descriptors, sockets, environment names, ptrace attach with register capture,
 //! and /proc/pid/mem reads. The Frida / x64dbg read side, without a Python or GDB dependency.
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use std::cell::RefCell;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use std::rc::Rc;
 
 pub fn list() -> Vec<String> {
@@ -522,6 +525,7 @@ thread_local! {
     static DWARF_CACHE: RefCell<HashMap<String, Option<Rc<addr2line::Loader>>>> = RefCell::new(HashMap::new());
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn dwarf_line(path: &str, rel: u64) -> Option<String> {
     let loader = DWARF_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();

@@ -360,6 +360,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     #[ignore]
     fn crashes_a_target() {
         // A tiny target that exits 1 when the input file contains a NUL byte.
