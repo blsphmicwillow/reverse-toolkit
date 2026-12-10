@@ -112,7 +112,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "Checksums (CRC/Adler/FNV)", desc: "CRC-32, CRC-32C, CRC-16/CCITT, Adler-32 and FNV-1a.", group: "Encoding and crypto", key: "checksum" },
     Builtin { name: "UUID / ULID decoder", desc: "Version, variant and embedded timestamp from UUIDs and ULIDs.", group: "Encoding and crypto", key: "uuid" },
     Builtin { name: "Certificate decoder (PEM)", desc: "Decode an X.509 certificate, its fields and fingerprints.", group: "Encoding and crypto", key: "pem" },
-    Builtin { name: "Port scan (live)", desc: "TCP connect scan with service hints and open-port listing.", group: "Network", key: "scan" },
+    Builtin { name: "Port scan (live)", desc: "TCP connect scan with service versions, OS hints and a best-effort TTL probe.", group: "Network", key: "scan" },
     Builtin { name: "Web content discovery", desc: "Probe common paths and rank responses by status and size.", group: "Network", key: "web" },
     Builtin { name: "Web fingerprint / WAF", desc: "Headers, cookies, framework, server and WAF signatures.", group: "Network", key: "fp" },
     Builtin { name: "TLS / certificate scan", desc: "Handshake, certificate chain, ciphers and protocol details.", group: "Network", key: "tls" },
@@ -2740,7 +2740,7 @@ impl Toolkit {
             .gap_2()
             .child(div().flex().gap_2().child(self.back(cx)).child(button("run-scan", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_scan(cx)))))
             .child(div().text_lg().child("Port scan (native)"))
-            .child(div().text_sm().text_color(rgb(th().muted)).child("TCP connect scan with banner grabbing, the core of nmap -sT / RustScan / naabu. No raw sockets, so no root needed. Default: nmap's common ports; or give ranges like 1-1024,8080."))
+            .child(div().text_sm().text_color(rgb(th().muted)).child("TCP connect scan with banner grabbing, the core of nmap -sT / RustScan / naabu. Adds passive OS hints and, when the process has root or CAP_NET_RAW, a native ICMP TTL probe. Default: nmap's common ports; or give ranges like 1-1024,8080."))
             .child(heading("Host [ports] - e.g.  scanme.nmap.org 1-1024  - then Enter"))
             .child(mono_block(vec![format!("{}|", self.scan_input)]))
             .when_some(self.scan_out.clone(), |d, o| {

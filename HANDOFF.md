@@ -110,8 +110,9 @@ env RUSTUP_TOOLCHAIN=stable \
 - Pcap depth: TCP payloads and stream previews, HTTP detail, ICMP/DHCP/ARP, a Suricata-style
   alert set, TLS certificate extraction from handshake streams, and a timed flow log with
   duration, per-direction bytes and TCP flags (`app/src/pcap.rs`).
-- Nmap-style service detection: SSH/HTTP/SMTP/FTP/MySQL/Redis/VNC/Memcached version parser plus
-  active EHLO/PING/version probes (`app/src/portscan.rs`).
+- Nmap-style service detection: SSH/HTTP/SMTP/FTP/MySQL/Redis/VNC/Memcached version parser,
+  active EHLO/PING/version probes, passive banner OS hints and a best-effort raw ICMP TTL probe
+  (`app/src/portscan.rs`).
 - Payload encoders: XOR, base64, C/Python/PowerShell delivery formats on the exploit kit
   (`app/src/exploit.rs`).
 - Cloud posture: offline AWS/GCP/Azure/Kubernetes/Docker credential and config audit plus a
@@ -147,7 +148,7 @@ push, update this file.
     analysis tab. Taint tracking remains a follow-up.
 11. DONE: TCP payload/stream summaries, HTTP detail, ICMP/ARP/DHCP, payload alerts, TLS
     certificate extraction and timed flow logs.
-12. DONE: service version detection and active probes. Next add OS/TTL hints.
+12. DONE: service version detection, active probes, passive OS hints and a best-effort TTL probe.
 13. DONE: XOR/base64 encoders and C/Python/PowerShell delivery formats. Next add staged
     payload assembly.
 14. DONE: offline cloud audit, live AWS SigV4 identity/S3 listing and live Azure subscriptions.

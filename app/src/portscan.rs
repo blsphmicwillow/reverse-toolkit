@@ -181,6 +181,107 @@ fn version_of(port: u16, banner: &str, extra: &str) -> String {
     String::new()
 }
 
+fn checksum(data: &[u8]) -> u16 {
+    let mut sum = 0u32;
+    let mut i = 0;
+    while i + 1 < data.len() {
+        sum += u16::from_be_bytes([data[i], data[i + 1]]) as u32;
+        i += 2;
+    }
+    if i < data.len() {
+        sum += (data[i] as u32) << 8;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+/// Best-effort ICMP echo TTL. Raw ICMP needs root or CAP_NET_RAW; without it this returns None.
+#[cfg(target_os = "linux")]
+fn icmp_ttl(ip: IpAddr) -> Option<u8> {
+    use std::mem::size_of;
+    let IpAddr::V4(addr) = ip else { return None };
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_RAW, libc::IPPROTO_ICMP);
+        if fd < 0 {
+            return None;
+        }
+        let tv = libc::timeval { tv_sec: 0, tv_usec: 600_000 };
+        libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVTIMEO, &tv as *const _ as *const libc::c_void, size_of::<libc::timeval>() as libc::socklen_t);
+        let mut pkt = [0u8; 16];
+        pkt[0] = 8; // echo request
+        pkt[4] = (std::process::id() & 0xff) as u8;
+        pkt[7] = 1;
+        pkt[8..12].copy_from_slice(b"rtbt");
+        let sum = checksum(&pkt);
+        pkt[2..4].copy_from_slice(&sum.to_be_bytes());
+        let sa = libc::sockaddr_in {
+            sin_family: libc::AF_INET as u16,
+            sin_port: 0,
+            sin_addr: libc::in_addr { s_addr: u32::from_ne_bytes(addr.octets()) },
+            sin_zero: [0; 8],
+        };
+        let sent = libc::sendto(fd, pkt.as_ptr() as *const libc::c_void, pkt.len(), 0, &sa as *const _ as *const libc::sockaddr, size_of::<libc::sockaddr_in>() as libc::socklen_t);
+        if sent < 0 {
+            libc::close(fd);
+            return None;
+        }
+        let mut buf = [0u8; 256];
+        let n = libc::recv(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0);
+        libc::close(fd);
+        if n < 28 {
+            return None;
+        }
+        let n = n as usize;
+        let ihl = ((buf[0] & 0x0f) as usize) * 4;
+        if ihl + 8 > n || buf[ihl] != 0 {
+            return None;
+        }
+        if buf[12..16] != addr.octets() {
+            return None;
+        }
+        Some(buf[8])
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn icmp_ttl(_ip: IpAddr) -> Option<u8> {
+    None
+}
+
+fn os_hints(ttl: Option<u8>, banners: &[String]) -> String {
+    let mut hints: Vec<&str> = Vec::new();
+    if let Some(ttl) = ttl {
+        let initial = if ttl <= 64 { 64 } else if ttl <= 128 { 128 } else { 255 };
+        hints.push(match initial {
+            64 => "initial TTL 64 (Linux, macOS, BSD, Android)",
+            128 => "initial TTL 128 (Windows)",
+            _ => "initial TTL 255 (network device, Solaris, AIX)",
+        });
+    }
+    let all = banners.join(" ").to_ascii_lowercase();
+    for (needle, label) in [
+        ("ubuntu", "Ubuntu Linux"),
+        ("debian", "Debian Linux"),
+        ("centos", "CentOS Linux"),
+        ("red hat", "Red Hat Linux"),
+        ("freebsd", "FreeBSD"),
+        ("openbsd", "OpenBSD"),
+        ("microsoft-iis", "Windows / IIS"),
+        ("microsoft", "Windows"),
+        ("win32", "Windows"),
+        ("cisco", "network device"),
+        ("routeros", "RouterOS"),
+        ("synology", "Synology DSM"),
+    ] {
+        if all.contains(needle) && !hints.contains(&label) {
+            hints.push(label);
+        }
+    }
+    hints.join(" | ")
+}
+
 /// Connect-scan `ports` on `host`. Blocking; run it off the UI thread.
 pub fn scan(host: &str, ports: &[u16], timeout: Duration, workers: usize) -> Result<Scan, String> {
     let ip = resolve(host)?;
@@ -203,7 +304,15 @@ pub fn scan(host: &str, ports: &[u16], timeout: Duration, workers: usize) -> Res
     });
     let mut open = found.into_inner().unwrap_or_default();
     open.sort_by_key(|o| o.port);
-    let mut lines = vec![format!("Scanned {host} ({ip}): {} ports in {:.1}s, {} open", ports.len(), started.elapsed().as_secs_f64(), open.len()), String::new()];
+    let ttl = icmp_ttl(ip);
+    let hints = os_hints(ttl, &open.iter().map(|o| o.banner.clone()).collect::<Vec<_>>());
+    let mut lines = vec![format!("Scanned {host} ({ip}): {} ports in {:.1}s, {} open", ports.len(), started.elapsed().as_secs_f64(), open.len())];
+    lines.push(match ttl {
+        Some(t) => format!("OS hints     TTL {t}; {hints}"),
+        None if hints.is_empty() => "OS hints     none (no raw ICMP reply and no identifying banner)".into(),
+        None => format!("OS hints     {hints} (no raw ICMP reply; TTL needs root or CAP_NET_RAW)"),
+    });
+    lines.push(String::new());
     if open.is_empty() {
         lines.push("No open ports (closed or filtered).".into());
     } else {
@@ -243,6 +352,18 @@ mod tests {
         assert!(parse_ports("90-80").is_err());
         assert!(parse_ports("http").is_err());
         assert_eq!(parse_ports("1-65535").unwrap().len(), 65_535);
+    }
+
+    #[test]
+    fn checksum_and_os_hints() {
+        assert_eq!(checksum(&[0x08, 0x00]), 0xf7ff);
+        let ssh = vec!["SSH-2.0-OpenSSH_9.6 Ubuntu-3ubuntu13".to_string()];
+        let h = os_hints(Some(57), &ssh);
+        assert!(h.contains("Linux") && h.contains("Ubuntu"), "{h}");
+        let iis = vec!["Microsoft-IIS/10.0".to_string()];
+        let h = os_hints(Some(120), &iis);
+        assert!(h.contains("Windows"), "{h}");
+        assert!(os_hints(None, &[]).is_empty());
     }
 
     #[test]
