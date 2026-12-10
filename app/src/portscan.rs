@@ -21,6 +21,7 @@ const MAX_PORTS: usize = 65_535;
 struct Open {
     port: u16,
     service: &'static str,
+    version: String,
     banner: String,
 }
 
@@ -115,6 +116,71 @@ fn grab(stream: &mut TcpStream, port: u16) -> String {
     format!("{}{server}", first.chars().filter(|c| !c.is_control()).take(100).collect::<String>())
 }
 
+/// Active probes for services that do not volunteer a version in their greeting.
+fn active_probe(stream: &mut TcpStream, port: u16) -> String {
+    let probe: Option<&[u8]> = match port {
+        25 | 465 | 587 => Some(b"EHLO reverse-toolkit\r\n"),
+        6379 => Some(b"PING\r\n"),
+        11211 => Some(b"version\r\n"),
+        143 | 993 => Some(b"a1 CAPABILITY\r\n"),
+        _ => None,
+    };
+    let Some(p) = probe else { return String::new() };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(700)));
+    let _ = stream.write_all(p);
+    let mut buf = [0u8; 1024];
+    let n = stream.read(&mut buf).unwrap_or(0);
+    String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").trim().chars().take(140).collect()
+}
+
+fn version_of(port: u16, banner: &str, extra: &str) -> String {
+    let all = format!("{banner} {extra}");
+    let low = all.to_ascii_lowercase();
+    if let Some(rest) = all.split("SSH-2.0-").nth(1) {
+        let v: String = rest.chars().take(60).collect();
+        return v.trim().replace('_', " ");
+    }
+    if let Some(server) = all.split(" [").nth(1).and_then(|s| s.split(']').next()) {
+        if !server.is_empty() {
+            return server.to_string();
+        }
+    }
+    if let Some(pos) = all.find("Server:") {
+        return all[pos + 7..].lines().next().unwrap_or("").trim().chars().take(80).collect();
+    }
+    if port == 6379 && low.contains("+pong") {
+        return "Redis (PING ok)".into();
+    }
+    if port == 11211 {
+        if let Some(pos) = low.find("version ") {
+            return all[pos..].chars().take(80).collect();
+        }
+    }
+    if all.contains("RFB ") {
+        if let Some(pos) = all.find("RFB ") {
+            return all[pos..].chars().take(20).collect();
+        }
+    }
+    if all.contains("ESMTP") || all.contains("Postfix") || all.contains("Exim") || all.contains("Sendmail") {
+        let words: Vec<&str> = all.split_whitespace().filter(|w| ["Postfix", "Exim", "Sendmail", "Exchange"].iter().any(|p| w.contains(p))).collect();
+        if !words.is_empty() {
+            return words.join(" ");
+        }
+    }
+    if all.contains("vsFTPd") || all.contains("ProFTPD") || all.contains("Pure-FTPd") {
+        let words: Vec<&str> = all.split_whitespace().filter(|w| ["vsFTPd", "ProFTPD", "Pure-FTPd"].iter().any(|p| w.contains(p))).collect();
+        if !words.is_empty() {
+            return words.join(" ").trim_matches(['(', ')']).to_string();
+        }
+    }
+    if all.contains("MySQL") || all.contains("MariaDB") {
+        if let Some(pos) = all.find(|c: char| c.is_ascii_digit()) {
+            return all[pos..].chars().take(60).collect();
+        }
+    }
+    String::new()
+}
+
 /// Connect-scan `ports` on `host`. Blocking; run it off the UI thread.
 pub fn scan(host: &str, ports: &[u16], timeout: Duration, workers: usize) -> Result<Scan, String> {
     let ip = resolve(host)?;
@@ -128,7 +194,9 @@ pub fn scan(host: &str, ports: &[u16], timeout: Duration, workers: usize) -> Res
                 let Some(&port) = ports.get(i) else { break };
                 if let Ok(mut stream) = TcpStream::connect_timeout(&SocketAddr::new(ip, port), timeout) {
                     let banner = grab(&mut stream, port);
-                    found.lock().unwrap().push(Open { port, service: service(port), banner });
+                    let extra = active_probe(&mut stream, port);
+                    let version = version_of(port, &banner, &extra);
+                    found.lock().unwrap().push(Open { port, service: service(port), version, banner });
                 }
             });
         }
@@ -139,9 +207,9 @@ pub fn scan(host: &str, ports: &[u16], timeout: Duration, workers: usize) -> Res
     if open.is_empty() {
         lines.push("No open ports (closed or filtered).".into());
     } else {
-        lines.push(format!("{:<8} {:<14} banner", "PORT", "SERVICE"));
+        lines.push(format!("{:<8} {:<14} {:<26} banner", "PORT", "SERVICE", "VERSION"));
         for o in &open {
-            lines.push(format!("{:<8} {:<14} {}", format!("{}/tcp", o.port), o.service, o.banner));
+            lines.push(format!("{:<8} {:<14} {:<26} {}", format!("{}/tcp", o.port), o.service, o.version, o.banner));
         }
     }
     Ok(Scan { lines })
@@ -203,7 +271,17 @@ mod tests {
         assert!(open(p_ssh) && open(p_web) && !open(closed), "{text}");
         assert!(text.contains("3 ports") && text.contains("2 open"), "{text}");
         assert!(text.contains("SSH-2.0-OpenSSH_9.6"), "{text}");
+        assert!(text.contains("OpenSSH 9.6"), "{text}");
         assert!(text.contains("HTTP/1.0 200 OK  [nginx/1.25]"), "{text}");
+        assert!(text.contains("nginx/1.25"), "{text}");
+    }
+
+    #[test]
+    fn version_banners() {
+        assert_eq!(version_of(22, "SSH-2.0-OpenSSH_9.6p1 Ubuntu", ""), "OpenSSH 9.6p1 Ubuntu");
+        assert_eq!(version_of(80, "HTTP/1.0 200 OK  [nginx/1.25]", ""), "nginx/1.25");
+        assert_eq!(version_of(6379, "", "+PONG"), "Redis (PING ok)");
+        assert_eq!(version_of(25, "220 mail ESMTP Postfix", ""), "Postfix");
     }
 
     #[test]

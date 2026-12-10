@@ -94,6 +94,8 @@ env RUSTUP_TOOLCHAIN=stable \
   (`app/src/symbolic.rs`). This is the constraint core; a binary symbolic executor is next.
 - Pcap depth: TCP payloads and stream previews, HTTP detail, ICMP/DHCP/ARP and a small
   Suricata-style alert set (`app/src/pcap.rs`).
+- Nmap-style service detection: SSH/HTTP/SMTP/FTP/MySQL/Redis/VNC/Memcached version parser plus
+  active EHLO/PING/version probes (`app/src/portscan.rs`).
 - Existing utilities: CyberChef pipeline, hash cracker, RSA attacks, exploit kit, port scan, web
   discovery, fingerprint, TLS, JWT, hash ID, base/checksum/UUID/PEM/CIDR/epoch, flights, OSINT
   cameras, threat intel, Arch/Kali terminal.
@@ -122,7 +124,7 @@ push, update this file.
     symbolic executor and add taint.
 11. DONE: TCP payload/stream summaries, HTTP detail, ICMP/ARP/DHCP and payload alerts. Next add
     TLS certificate extraction and flow logs.
-12. Nmap service detection: version probes and OS hints on top of the port scanner.
+12. DONE: service version detection and active probes. Next add OS/TTL hints.
 13. Metasploit payload encoders and staged payloads on top of the exploit kit.
 14. Cloud APIs: Prowler/ScoutSuite style checks when credentials are provided; keep offline IaC
     as the default.
