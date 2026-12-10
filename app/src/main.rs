@@ -8,6 +8,7 @@ mod carve;
 mod catalog;
 mod crack;
 mod crypto;
+mod cryptoprim;
 mod hashid;
 mod checksum;
 mod cidr;
@@ -101,6 +102,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "CyberChef", desc: "Live encoding and decoding recipe with Magic and single-byte XOR brute-force.", group: "Encoding and crypto", key: "chef" },
     Builtin { name: "Crack hash", desc: "Dictionary and incremental cracking for MD5, SHA-1, SHA-256 and NTLM.", group: "Encoding and crypto", key: "crack" },
     Builtin { name: "RSA crypto", desc: "Weak-key attacks: factorisation, small exponent, common modulus, plaintext recovery.", group: "Encoding and crypto", key: "crypto" },
+    Builtin { name: "Crypto primitives", desc: "AES-256-GCM, ChaCha20-Poly1305, HMAC-SHA256, X25519, Ed25519 and secure random.", group: "Encoding and crypto", key: "cryptoprim" },
     Builtin { name: "JWT inspector", desc: "Decode header and claims, check the signing shape and expiry.", group: "Encoding and crypto", key: "jwt" },
     Builtin { name: "Hash identifier", desc: "Identify a hash by its shape and length.", group: "Encoding and crypto", key: "hashid" },
     Builtin { name: "Base converter", desc: "Hex, decimal, octal, binary, endian bytes and ASCII in one view.", group: "Encoding and crypto", key: "numbase" },
@@ -338,6 +340,7 @@ enum View {
     Plist,
     WebCheck,
     Sigma,
+    CryptoPrim,
     Coverage,
     Updates,
     Settings,
@@ -434,6 +437,8 @@ struct Toolkit {
     sigma_out: Option<Vec<String>>,
     sigma_busy: bool,
     _sigma_job: Option<Task<()>>,
+    cp_input: String,
+    cp_out: Option<Vec<String>>,
     crypto_input: String,
     crypto_out: Option<Vec<String>>,
     jwt_input: String,
@@ -656,6 +661,8 @@ impl Toolkit {
             sigma_out: None,
             sigma_busy: false,
             _sigma_job: None,
+            cp_input: String::new(),
+            cp_out: None,
             crypto_input: String::new(),
             crypto_out: None,
             jwt_input: String::new(),
@@ -810,6 +817,7 @@ impl Toolkit {
             "plist" => self.go(View::Plist, cx),
             "webcheck" => self.go(View::WebCheck, cx),
             "sigma" => self.go(View::Sigma, cx),
+            "cryptoprim" => self.go(View::CryptoPrim, cx),
             "term" => {
                 self.term.open();
                 self.term_tick(cx);
@@ -1333,6 +1341,7 @@ impl Toolkit {
             View::Plist => Some(&mut self.plist_input),
             View::WebCheck => Some(&mut self.wc_input),
             View::Sigma => Some(&mut self.sigma_input),
+            View::CryptoPrim => Some(&mut self.cp_input),
             View::Clippy => Some(&mut self.clippy_input),
             _ => None,
         };
@@ -1385,8 +1394,9 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Plist) => return self.start_plist(cx),
             "enter" if matches!(self.view, View::WebCheck) => return self.start_webcheck(cx),
             "enter" if matches!(self.view, View::Sigma) => return self.start_sigma(cx),
+            "enter" if matches!(self.view, View::CryptoPrim) => return self.run_cryptoprim(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Memory | View::Proc | View::Fuzz | View::Plist | View::WebCheck | View::Sigma | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Memory | View::Proc | View::Fuzz | View::Plist | View::WebCheck | View::Sigma | View::CryptoPrim | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -3079,6 +3089,31 @@ impl Toolkit {
             .into_any_element()
     }
 
+    fn render_cryptoprim(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("cryptoprim")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().child(self.back(cx)).child(button("run-cp", "Run (Enter)").bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.run_cryptoprim(cx)))))
+            .child(div().text_lg().child("Crypto primitives (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child(
+                "RustCrypto lab for the OpenSSL / libsodium jobs: authenticated encryption, HMAC, X25519 key agreement, Ed25519 signatures and secure random. All keys and data are hex.",
+            ))
+            .child(heading("Mode | args - type or Ctrl+V, then Enter"))
+            .child(mono_block(vec![format!("{}|", self.cp_input)]))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: aesgcm | 32-byte-key-hex | 12-byte-nonce-hex | plaintext-hex    hmac | key-hex | data-hex    x25519    ed25519 | sign | seed-hex | message-hex    random | 32"))
+            .when_some(self.cp_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("cp-clip", "Crypto primitive", body, cx))).child(mono_block(o))
+            })
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Local only. Keys are not stored; copy the output before leaving the view."))
+            .into_any_element()
+    }
+
     fn render_supply(&self, cx: &mut Context<Self>) -> AnyElement {
         let run_label = if self.sc_busy { "Scanning..." } else { "Scan (Enter)" };
         let mut top = div()
@@ -4312,6 +4347,11 @@ impl Toolkit {
         cx.notify();
     }
 
+    fn run_cryptoprim(&mut self, cx: &mut Context<Self>) {
+        self.cp_out = Some(cryptoprim::run(&self.cp_input));
+        cx.notify();
+    }
+
     fn run_jwt(&mut self, cx: &mut Context<Self>) {
         let mut lines = self.jwt_input.lines();
         let token = lines.next().unwrap_or("").to_string();
@@ -4958,6 +4998,7 @@ impl Render for Toolkit {
             View::Plist => self.render_plist(cx),
             View::WebCheck => self.render_webcheck(cx),
             View::Sigma => self.render_sigma(cx),
+            View::CryptoPrim => self.render_cryptoprim(cx),
             View::PortScan => self.render_scan(cx),
             View::WebDisco => self.render_web(cx),
             View::Fingerprint => self.render_fp(cx),

@@ -87,6 +87,8 @@ env RUSTUP_TOOLCHAIN=stable \
   avoidance (`app/src/webcheck.rs`).
 - Sigma: YAML rule loader, field modifiers, boolean conditions and EVTX matching
   (`app/src/sigma.rs`).
+- Crypto primitives: AES-256-GCM, ChaCha20-Poly1305, HMAC-SHA256, X25519, Ed25519 and secure
+  random (`app/src/cryptoprim.rs`).
 - Existing utilities: CyberChef pipeline, hash cracker, RSA attacks, exploit kit, port scan, web
   discovery, fingerprint, TLS, JWT, hash ID, base/checksum/UUID/PEM/CIDR/epoch, flights, OSINT
   cameras, threat intel, Arch/Kali terminal.
@@ -109,8 +111,8 @@ push, update this file.
 7. DONE: low-impact web checks. Next add Nuclei-style template loading and TLS token checks.
 8. DONE: Sigma rule parser and EVTX matcher. Next add aggregations/timeframes and logsource
    filtering.
-9. Crypto primitives: AES-GCM, ChaCha20-Poly1305, X25519, Ed25519, hashing/encodings
-   (OpenSSL/libsodium job).
+9. DONE: AES-GCM, ChaCha20-Poly1305, HMAC, X25519 and Ed25519. Next add key derivation
+   (PBKDF2/scrypt/Argon2) and certificate signing helpers.
 10. Symbolic execution: a small bitvector solver and taint path over the emulator (angr/Z3/KLEE/
     Triton side). Hard; keep the existing emulator as the base.
 11. pcap depth: TCP stream reassembly, HTTP bodies, TLS certificates, ICMP/ARP/DHCP, IDS rules
