@@ -61,6 +61,40 @@ pub fn credentials() -> bool {
     auth().is_some()
 }
 
+// Plan usage (5-hour / weekly limits) reported by the API in anthropic-ratelimit headers on the
+// last reply. Captured from whatever the server sends, so no header name is assumed to exist.
+static USAGE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// A short usage/limits summary from the last Claude reply, if the API sent rate-limit headers.
+pub fn usage() -> Option<String> {
+    USAGE.lock().ok().and_then(|u| u.clone())
+}
+
+/// Build the usage line from header name/value pairs. Prefer the subscription (unified) 5h/weekly
+/// limits; fall back to the token/request budgets. Pure, for testing.
+fn usage_from(pairs: &[(String, String)]) -> Option<String> {
+    let pretty = |n: &str| n.trim_start_matches("anthropic-ratelimit-").replace('-', " ");
+    let mut unified = Vec::new();
+    let mut basic = Vec::new();
+    for (n, v) in pairs {
+        if !n.starts_with("anthropic-ratelimit-") {
+            continue;
+        }
+        if n.contains("unified") {
+            unified.push(format!("{}: {v}", pretty(n)));
+        } else if n.ends_with("remaining") || n.ends_with("reset") {
+            basic.push(format!("{}: {v}", pretty(n)));
+        }
+    }
+    if !unified.is_empty() {
+        Some(unified.join("   "))
+    } else if !basic.is_empty() {
+        Some(basic.join("   "))
+    } else {
+        None
+    }
+}
+
 /// Save a key the user typed. Written owner-read/write only on Unix.
 pub fn save_key(key: &str) -> Result<(), String> {
     let key = key.trim();
@@ -181,6 +215,12 @@ pub fn reply_live(model: usize, effort: usize, system: &str, history: &[(bool, S
         })
         .map_err(|e| format!("Claude request failed: {e}"))?;
     let status = resp.status();
+    let pairs: Vec<(String, String)> = resp.headers().iter().filter_map(|(n, v)| v.to_str().ok().map(|v| (n.as_str().to_ascii_lowercase(), v.to_string()))).collect();
+    if let Ok(mut slot) = USAGE.lock() {
+        if let Some(line) = usage_from(&pairs) {
+            *slot = Some(line);
+        }
+    }
     if !status.is_success() {
         let v: Value = resp.body_mut().read_json().unwrap_or_default();
         return Err(format!("Claude API {}: {}", status.as_u16(), v["error"]["message"].as_str().unwrap_or("unknown error")));
@@ -222,6 +262,15 @@ pub fn reply_live(model: usize, effort: usize, system: &str, history: &[(bool, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_prefers_unified_then_falls_back() {
+        let u = usage_from(&[("anthropic-ratelimit-unified-5h-status".into(), "allowed_89".into()), ("anthropic-ratelimit-requests-remaining".into(), "5".into())]);
+        assert_eq!(u.as_deref(), Some("unified 5h status: allowed_89"));
+        let b = usage_from(&[("anthropic-ratelimit-tokens-remaining".into(), "1000".into())]);
+        assert_eq!(b.as_deref(), Some("tokens remaining: 1000"));
+        assert_eq!(usage_from(&[("content-type".into(), "x".into())]), None);
+    }
 
     #[test]
     fn builds_a_valid_request() {

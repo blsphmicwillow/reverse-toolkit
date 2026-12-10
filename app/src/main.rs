@@ -13,6 +13,7 @@ mod checksum;
 mod cidr;
 mod epoch;
 mod flights;
+mod osint;
 mod numbase;
 mod pem;
 mod uuid;
@@ -246,6 +247,7 @@ enum View {
     Cidr,
     Epoch,
     Flights,
+    Osint,
     ThreatIntel,
     Coverage,
     Updates,
@@ -319,6 +321,10 @@ struct Toolkit {
     flights_scope: Option<flights::Scope>,
     flights_busy: bool,
     _flights_job: Option<Task<()>>,
+    osint_input: String,
+    osint_out: Option<Vec<String>>,
+    osint_busy: bool,
+    _osint_job: Option<Task<()>>,
     func_sel: usize,
     ex_input: String,
     pending: Option<Tab>, // engine tab to open after the file picker returns
@@ -484,6 +490,10 @@ impl Toolkit {
             flights_scope: None,
             flights_busy: false,
             _flights_job: None,
+            osint_input: String::new(),
+            osint_out: None,
+            osint_busy: false,
+            _osint_job: None,
             func_sel: 0,
             ex_input: String::new(),
             pending: None,
@@ -678,6 +688,7 @@ impl Toolkit {
             View::Cidr => Some(&mut self.cidr_input),
             View::Epoch => Some(&mut self.epoch_input),
             View::Flights => Some(&mut self.flights_input),
+            View::Osint => Some(&mut self.osint_input),
             View::Exploit => Some(&mut self.ex_input),
             View::Recon => Some(&mut self.recon_input),
             View::PortScan => Some(&mut self.scan_input),
@@ -717,6 +728,7 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Cidr) => return self.run_cidr(cx),
             "enter" if matches!(self.view, View::Epoch) => return self.run_epoch(cx),
             "enter" if matches!(self.view, View::Flights) => return self.run_flights(cx),
+            "enter" if matches!(self.view, View::Osint) => return self.run_osint(cx),
             "enter" if matches!(self.view, View::Clippy) && ks.modifiers.shift => buf.push('\n'),
             "enter" if matches!(self.view, View::Clippy) => return self.send_clippy(cx),
             "enter" if matches!(self.view, View::Recon) => return self.start_recon(cx),
@@ -726,7 +738,7 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Tls) => return self.start_tls(cx),
             "enter" if matches!(self.view, View::ThreatIntel) => return self.start_ti(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -777,6 +789,7 @@ impl Toolkit {
             ("CIDR / IP calculator", "nav-cidr"),
             ("Epoch / timestamp", "nav-epoch"),
             ("Flights nearby (live)", "nav-flights"),
+            ("OSINT location (cameras)", "nav-osint"),
             ("Threat intel (live)", "nav-ti"),
             ("Terminal (Arch / Kali)", "nav-term"),
             ("Clippy", "nav-clippy"),
@@ -804,6 +817,7 @@ impl Toolkit {
                 "nav-cidr" => this.go(View::Cidr, cx),
                 "nav-epoch" => this.go(View::Epoch, cx),
                 "nav-flights" => this.go(View::Flights, cx),
+                "nav-osint" => this.go(View::Osint, cx),
                 "nav-ti" => this.go(View::ThreatIntel, cx),
                 "nav-term" => {
                     this.term.open();
@@ -2897,7 +2911,8 @@ impl Toolkit {
                 .child(div().w(px(140.)).h(px(6.)).rounded_full().bg(rgb(th().surface_hi)).child(div().h_full().rounded_full().w(px((140.0 * cpu / 100.0).max(2.0))).bg(rgb(if cpu > 90.0 { th().warn } else { th().accent }))))
                 .child(div().w(px(36.)).child(format!("{cpu:.0}%")))
         });
-        let header_meters = div().flex().flex_col().items_end().gap_1().child(ctx_bar).children(cpu_bar);
+        let usage_line = self.settings.clippy_claude.then(claude::usage).flatten().map(|u| div().text_xs().text_color(rgb(th().dim)).child(format!("Claude limits \u{2014} {u}")));
+        let header_meters = div().flex().flex_col().items_end().gap_1().child(ctx_bar).children(cpu_bar).children(usage_line);
         let chip = |id: &'static str, label: String, on: bool| {
             button(id, label).text_xs().when(on, |b| b.bg(rgb(th().surface_hi)).text_color(rgb(th().text_hi))).when(!on, |b| b.text_color(rgb(th().dim)))
         };
@@ -3180,6 +3195,35 @@ impl Toolkit {
             .into_any_element()
     }
 
+    /// A flat (equirectangular) world map: a 30-degree graticule with every located aircraft plotted
+    /// by absolute lat/lon and the query point ringed, so you see where on Earth the search sits.
+    fn flights_worldmap(&self, s: &flights::Scope) -> AnyElement {
+        const W: f32 = 700.0;
+        const H: f32 = 350.0;
+        let proj = |lat: f64, lon: f64| ((lon as f32 + 180.0) / 360.0 * W, (90.0 - lat as f32) / 180.0 * H);
+        let mut map = div().relative().w(px(W)).h(px(H)).rounded_md().bg(rgb(th().bg0)).border_1().border_color(rgb(th().border)).overflow_hidden();
+        // Graticule: meridians every 30 deg, parallels every 30 deg (equator brighter).
+        for lon in (-180..=180).step_by(30) {
+            let x = (lon as f32 + 180.0) / 360.0 * W;
+            map = map.child(div().absolute().left(px(x)).top(px(0.)).w(px(1.)).h(px(H)).bg(rgb(th().surface_hi)));
+        }
+        for lat in (-90..=90).step_by(30) {
+            let y = (90.0 - lat as f32) / 180.0 * H;
+            let c = if lat == 0 { th().muted } else { th().surface_hi };
+            map = map.child(div().absolute().left(px(0.)).top(px(y)).w(px(W)).h(px(1.)).bg(rgb(c)));
+        }
+        // Aircraft.
+        for ac in &s.acs {
+            let (x, y) = proj(ac.lat, ac.lon);
+            let color = if ac.ground { th().dim } else { th().accent };
+            map = map.child(div().absolute().left(px(x - 2.0)).top(px(y - 2.0)).w(px(4.)).h(px(4.)).rounded_full().bg(rgb(color)));
+        }
+        // Query point, ringed so it stands out from the aircraft.
+        let (cx_, cy_) = proj(s.center.0, s.center.1);
+        map = map.child(div().absolute().left(px(cx_ - 6.0)).top(px(cy_ - 6.0)).w(px(12.)).h(px(12.)).rounded_full().border_2().border_color(rgb(th().good)));
+        div().flex().flex_col().gap_1().child(div().text_xs().text_color(rgb(th().dim)).child("World map (equirectangular, 30\u{00B0} grid)")).child(map).into_any_element()
+    }
+
     fn render_flights(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("flights")
@@ -3195,10 +3239,51 @@ impl Toolkit {
             .child(heading("Location (lat, lon [, radius nm]), a callsign (UAL1628), or a 6-hex ICAO (a12ac9)"))
             .child(mono_block(vec![format!("{}|", self.flights_input)]))
             .child(div().text_xs().text_color(rgb(th().dim)).child("Example: 40.71, -74.0, 50"))
-            .when_some(self.flights_scope.as_ref(), |d, s| d.child(self.flights_radar(s)))
+            .when_some(self.flights_scope.as_ref(), |d, s| d.child(self.flights_radar(s)).child(self.flights_worldmap(s)))
             .when_some(self.flights_out.clone(), |d, lines| {
                 let body = lines.join("\n");
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("flights-clip", "Flights", body, cx))).child(mono_block(lines))
+            })
+            .into_any_element()
+    }
+
+    fn run_osint(&mut self, cx: &mut Context<Self>) {
+        if self.osint_busy {
+            return;
+        }
+        let q = self.osint_input.trim().to_string();
+        self.osint_busy = true;
+        self.osint_out = Some(vec!["Querying OpenStreetMap (place + cameras)...".into()]);
+        cx.notify();
+        self._osint_job = Some(cx.spawn(async move |this, cx| {
+            let lines = cx.background_executor().spawn(async move { osint::lookup(&q) }).await;
+            this.update(cx, |this, cx| {
+                this.osint_busy = false;
+                this.osint_out = Some(lines);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn render_osint(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("osint")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().flex_wrap().gap_2().child(self.back(cx)).child(button("run-osint", "Look up (Enter)").bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.run_osint(cx)))))
+            .child(div().text_lg().child("OSINT location (place + cameras)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child("Reverse-geocodes a coordinate and lists nearby fixed surveillance / ALPR cameras from OpenStreetMap (keyless). Only the coordinate you type is sent."))
+            .child(heading("Location (lat, lon)"))
+            .child(mono_block(vec![format!("{}|", self.osint_input)]))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Example: 37.7749, -122.4194"))
+            .when_some(self.osint_out.clone(), |d, lines| {
+                let body = lines.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("osint-clip", "OSINT", body, cx))).child(mono_block(lines))
             })
             .into_any_element()
     }
@@ -3626,6 +3711,7 @@ impl Render for Toolkit {
             View::Cidr => self.render_cidr(cx),
             View::Epoch => self.render_epoch(cx),
             View::Flights => self.render_flights(cx),
+            View::Osint => self.render_osint(cx),
             View::Exploit => self.render_exploit(cx),
             View::Recon => self.render_recon(cx),
             View::ThreatIntel => self.render_ti(cx),
