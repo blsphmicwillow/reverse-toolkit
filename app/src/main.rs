@@ -2043,6 +2043,17 @@ impl Toolkit {
         };
         let mut tabs = div().flex().flex_wrap().gap_1().py_1();
         for (t, label) in TABS {
+            let relevant = match t {
+                Tab::Dotnet => b.dotnet.is_some(),
+                Tab::Evtx => b.evtx.is_some(),
+                Tab::Packets => b.pcap.is_some(),
+                Tab::Archive => b.archive.is_some(),
+                Tab::Registry => b.registry.is_some(),
+                _ => true,
+            };
+            if !relevant {
+                continue;
+            }
             let (t, active) = (*t, *t == tab);
             tabs = tabs.child(
                 button(format!("tab-{label}"), *label)
