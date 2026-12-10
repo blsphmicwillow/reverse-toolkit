@@ -84,6 +84,22 @@ pub fn extract(path: &Path, inner: &str) -> Result<Vec<String>, String> {
             candidates.push((p.start, p.size));
         }
     }
+    if inner.eq_ignore_ascii_case("ads") || inner.eq_ignore_ascii_case("streams") {
+        let mut out = vec![format!("Image        {}", path.display()), "NTFS alternate data streams".into()];
+        for (start, _) in candidates.iter().copied() {
+            let Some(head) = img.read(start, 4096) else { continue };
+            if head.get(3..11) != Some(b"NTFS    ") {
+                continue;
+            }
+            let Some(n) = Ntfs::parse(&head) else { continue };
+            let recs = n.records(&mut img, start, 60_000);
+            out.extend(ntfs_ads(&recs));
+        }
+        if out.len() <= 2 {
+            out.push("  (no NTFS filesystem or no alternate data streams found)".into());
+        }
+        return Ok(out);
+    }
     let inode_req = inner.strip_prefix("inode:").and_then(|s| s.trim().parse::<u32>().ok());
     let rec_req = inner.strip_prefix("rec:").map(|s| s.split(':').collect::<Vec<_>>());
     for (start, size) in candidates {
@@ -636,6 +652,29 @@ impl Ntfs {
         }
         Some(NtfsRec { rec_no: 0, parent, name, is_dir, in_use, size, mtime, data_runs, resident, streams })
     }
+}
+
+fn ntfs_ads(recs: &[(String, NtfsRec)]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut count = 0usize;
+    let mut records = 0usize;
+    for (path, r) in recs {
+        if r.streams.is_empty() {
+            continue;
+        }
+        records += 1;
+        out.push(format!("{path}  rec {}  [{} stream(s)]", r.rec_no, r.streams.len()));
+        for st in &r.streams {
+            out.push(format!("  :{:<32} {:>10} bytes", st.name, st.size));
+            count += 1;
+        }
+    }
+    if out.is_empty() {
+        out.push("  (no named streams in the MFT records)".into());
+    } else {
+        out.insert(0, format!("{count} streams across {records} records"));
+    }
+    out
 }
 
 fn filetime(t: u64) -> String {
@@ -1239,6 +1278,14 @@ mod tests {
         let p = partitions(&mut img);
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].start, 2048 * 512);
+    }
+
+    #[test]
+    fn ntfs_ads_formatting() {
+        let rec = NtfsRec { rec_no: 42, parent: 5, name: "file.txt".into(), is_dir: false, in_use: true, size: 10, mtime: String::new(), data_runs: vec![], resident: vec![], streams: vec![NtfsStream { name: "secret".into(), size: 4, data_runs: vec![], resident: b"hide".to_vec() }] };
+        let lines = ntfs_ads(&[("file.txt".into(), rec)]);
+        let text = lines.join("\n");
+        assert!(text.contains(":secret") && text.contains("rec 42"), "{text}");
     }
 
     #[test]

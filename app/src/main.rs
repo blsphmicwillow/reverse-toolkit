@@ -3353,7 +3353,7 @@ impl Toolkit {
             ))
             .child(heading("Disk image path - type or Ctrl+V, then Enter"))
             .child(mono_block(vec![format!("{}|", self.disk_input)]))
-            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: usb.img   disk.dd   image.img | /path/inside/file   ext.img | inode:13   ntfs.img | rec:66   ntfs.img | /dir/file:stream   /dev/sdb (read-only; use a copy for writes)"))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: usb.img   disk.dd   image.img | /path/inside/file   ext.img | inode:13   ntfs.img | rec:66   ntfs.img | ads   ntfs.img | /dir/file:stream   /dev/sdb (read-only; use a copy for writes)"))
             .when_some(self.disk_out.clone(), |d, o| {
                 let body = o.join("\n");
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("disk-clip", "Disk image", body, cx))).child(mono_block(o))
