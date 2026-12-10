@@ -1291,8 +1291,28 @@ impl Toolkit {
                     };
                     return proc::attach(pid);
                 }
-                let pid: u32 = parts[0].parse().map_err(|_| "Usage: list | PID | attach PID | PID ADDRESS LENGTH".to_string())?;
+                if parts[0] == "bp" {
+                    let (Some(pid), Some(addr)) = (parts.get(1).and_then(|s| s.parse().ok()), parts.get(2).and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())) else {
+                        return Err("Usage: bp PID ADDRESS".into());
+                    };
+                    return proc::breakpoint(pid, addr);
+                }
+                if parts[0] == "step" {
+                    let (Some(pid), Some(n)) = (parts.get(1).and_then(|s| s.parse().ok()), parts.get(2).and_then(|s| s.parse().ok())) else {
+                        return Err("Usage: step PID COUNT".into());
+                    };
+                    return proc::single_step(pid, n);
+                }
+                let pid: u32 = parts[0].parse().map_err(|_| "Usage: list | PID | attach PID | bp PID ADDR | step PID N | PID ADDRESS LENGTH".to_string())?;
                 if parts.len() >= 3 {
+                    if parts[1] == "bp" {
+                        let addr = u64::from_str_radix(parts[2].trim_start_matches("0x"), 16).map_err(|_| "Address must be hex".to_string())?;
+                        return proc::breakpoint(pid, addr);
+                    }
+                    if parts[1] == "step" {
+                        let n = parts[2].parse::<usize>().map_err(|_| "Step count must be a number".to_string())?;
+                        return proc::single_step(pid, n);
+                    }
                     let addr = u64::from_str_radix(parts[1].trim_start_matches("0x"), 16).map_err(|_| "Address must be hex".to_string())?;
                     let len = parts[2].parse::<usize>().map_err(|_| "Length must be a number".to_string())?;
                     proc::read_mem(pid, addr, len)
@@ -3340,11 +3360,11 @@ impl Toolkit {
             )
             .child(div().text_lg().child("Process / debugger (native)"))
             .child(div().text_sm().text_color(rgb(th().muted)).child(
-                "Frida / x64dbg read side on Linux: list /proc, inspect maps, threads, file descriptors, sockets and environment names, ptrace-attach for registers, bytes at RIP and the stack, or read /proc/pid/mem.",
+                "Frida / x64dbg read side on Linux: list /proc, inspect maps, threads, file descriptors, sockets and environment names, ptrace-attach for registers, bytes at RIP and the stack, read /proc/pid/mem, set a one-shot software breakpoint, or single-step and disassemble each instruction.",
             ))
-            .child(heading("Command - list | PID | attach PID | PID ADDRESS LENGTH - then Enter"))
+            .child(heading("Command - list | PID | attach PID | bp PID ADDR | step PID N | PID ADDRESS LENGTH - then Enter"))
             .child(mono_block(vec![format!("{}|", self.proc_input)]))
-            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: list   1234   attach 1234   1234 7ffd12340000 64"))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: list   1234   attach 1234   bp 1234 401000   step 1234 8   1234 7ffd12340000 64"))
             .when_some(self.proc_out.clone(), |d, o| {
                 let body = o.join("\n");
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("proc-clip", "Process inspection", body, cx))).child(mono_block(o))

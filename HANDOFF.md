@@ -87,8 +87,9 @@ env RUSTUP_TOOLCHAIN=stable \
 - Memory images: raw, crash-dump and ELF-core scanner for PE/ELF modules, nearby paths, process
   names and high-signal strings (`app/src/mem.rs`). Symbol tables are still needed for a full
   process/token walk.
-- Live process/debugger: /proc list, maps, threads, fds, sockets and environment names plus
-  read-only x86_64 ptrace attach with registers, bytes at RIP and stack (`app/src/proc.rs`).
+- Live process/debugger: /proc list, maps, threads, fds, sockets and environment names, x86_64
+  ptrace attach with registers/bytes/stack, one-shot software breakpoints with byte restoration,
+  and single-step with per-instruction disassembly (`app/src/proc.rs`).
 - Fuzzing: black-box mutation runner with crash/timeout detection, output-fingerprint corpus
   growth, crash deduplication, delta-minimized reproducers and saved triggering inputs
   (`app/src/fuzz.rs`).
@@ -138,8 +139,7 @@ push, update this file.
 2. DONE: MBR/GPT, FAT12/16/32, ext2/3/4, ext deleted inodes, exFAT and NTFS MFT listing,
    resident/non-resident extraction, ext `inode:N` recovery and NTFS named streams.
 3. DONE: symbol-free memory module/string scan. Next add a symbol-aware process/registry walk.
-4. DONE: /proc inspector and read-only ptrace register/stack capture. Next add breakpoints and
-   single-step.
+4. DONE: /proc inspector, ptrace register/stack capture, one-shot breakpoints and single-step.
 5. DONE: black-box fuzzing with crash/timeout capture, output novelty feedback and delta
    minimization. Edge coverage still needs an instrumented target.
 6. DONE: plist rendering, Manifest.db inventory, backup encryption/passcode/keybag metadata

@@ -206,6 +206,159 @@ pub fn attach(pid: u32) -> Result<Vec<String>, String> {
     }
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+unsafe fn wait_stop(pid: libc::pid_t, timeout_ms: u64) -> Option<(i32, bool)> {
+    let start = std::time::Instant::now();
+    loop {
+        let mut status = 0;
+        let r = libc::waitpid(pid, &mut status, libc::WNOHANG);
+        if r == pid {
+            return Some((status, false));
+        }
+        if r < 0 {
+            return None;
+        }
+        if start.elapsed() > std::time::Duration::from_millis(timeout_ms) {
+            return Some((0, true));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// One-shot software breakpoint: attach, plant 0xCC, continue until the hit or timeout,
+/// restore the original byte, rewind RIP and detach. Read-only apart from the temporary byte.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub fn breakpoint(pid: u32, addr: u64) -> Result<Vec<String>, String> {
+    unsafe {
+        if pid == std::process::id() {
+            return Err("Refusing to ptrace-attach to the toolkit itself.".into());
+        }
+        let scope = fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope").unwrap_or_default();
+        if libc::ptrace(libc::PTRACE_ATTACH, pid as libc::pid_t, 0, 0) == -1 {
+            let hint = if scope.trim() == "1" { " (ptrace_scope=1: attach to your own child or lower the scope)" } else { "" };
+            return Err(format!("PTRACE_ATTACH {pid} failed: {}{hint}", std::io::Error::last_os_error()));
+        }
+        let mut status = 0;
+        libc::waitpid(pid as libc::pid_t, &mut status, 0);
+        let word = libc::ptrace(libc::PTRACE_PEEKTEXT, pid as libc::pid_t, addr as *mut libc::c_void, 0);
+        if word == -1 {
+            libc::ptrace(libc::PTRACE_DETACH, pid as libc::pid_t, 0, 0);
+            return Err(format!("cannot read {addr:#x}: {}", std::io::Error::last_os_error()));
+        }
+        let patched = (word & !0xff) | 0xcc;
+        if libc::ptrace(libc::PTRACE_POKETEXT, pid as libc::pid_t, addr as *mut libc::c_void, patched as *mut libc::c_void) == -1 {
+            libc::ptrace(libc::PTRACE_DETACH, pid as libc::pid_t, 0, 0);
+            return Err(format!("cannot write 0xCC at {addr:#x}: {}", std::io::Error::last_os_error()));
+        }
+        libc::ptrace(libc::PTRACE_CONT, pid as libc::pid_t, 0, 0);
+        let (stopped, timed_out) = wait_stop(pid as libc::pid_t, 3000).unwrap_or((0, true));
+        let hit = !timed_out && libc::WIFSTOPPED(stopped) && libc::WSTOPSIG(stopped) == libc::SIGTRAP;
+        if timed_out {
+            libc::kill(pid as libc::pid_t, libc::SIGSTOP);
+            libc::waitpid(pid as libc::pid_t, &mut status, 0);
+        }
+        let mut out = vec![
+            format!("Breakpoint   {addr:#x}  pid {pid}"),
+            format!("ptrace_scope {}", scope.trim()),
+        ];
+        let mut regs: libc::user_regs_struct = std::mem::zeroed();
+        let got = libc::ptrace(libc::PTRACE_GETREGS, pid as libc::pid_t, 0, &mut regs as *mut _ as *mut libc::c_void) == 0;
+        if hit {
+            out.push(format!("Hit          SIGTRAP at RIP {:#x}", regs.rip));
+            if got && regs.rip == addr + 1 {
+                regs.rip = addr;
+                libc::ptrace(libc::PTRACE_SETREGS, pid as libc::pid_t, 0, &mut regs as *mut _ as *mut libc::c_void);
+            }
+            if let Ok(bytes) = read_bytes(pid, addr, 48) {
+                out.push(String::new());
+                out.push("Bytes at breakpoint".into());
+                out.extend(hexdump(&bytes, addr));
+            }
+        } else if timed_out {
+            out.push("Result       timed out after 3s; process stopped and resumed".into());
+        } else if libc::WIFEXITED(stopped) {
+            out.push(format!("Result       process exited with code {}", libc::WEXITSTATUS(stopped)));
+        } else {
+            out.push(format!("Result       stopped by signal {}", libc::WSTOPSIG(stopped)));
+        }
+        libc::ptrace(libc::PTRACE_POKETEXT, pid as libc::pid_t, addr as *mut libc::c_void, word as *mut libc::c_void);
+        libc::ptrace(libc::PTRACE_DETACH, pid as libc::pid_t, 0, 0);
+        out.push(String::new());
+        out.push("Detached; the original byte was restored.".into());
+        Ok(out)
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub fn breakpoint(_pid: u32, _addr: u64) -> Result<Vec<String>, String> {
+    Err("Software breakpoints currently handle x86_64 Linux only.".into())
+}
+
+/// Single-step up to 64 instructions and show each RIP with its decoded instruction.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub fn single_step(pid: u32, steps: usize) -> Result<Vec<String>, String> {
+    use iced_x86::{Decoder, DecoderOptions, Formatter, NasmFormatter};
+    unsafe {
+        if pid == std::process::id() {
+            return Err("Refusing to ptrace-attach to the toolkit itself.".into());
+        }
+        let scope = fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope").unwrap_or_default();
+        if libc::ptrace(libc::PTRACE_ATTACH, pid as libc::pid_t, 0, 0) == -1 {
+            let hint = if scope.trim() == "1" { " (ptrace_scope=1: attach to your own child or lower the scope)" } else { "" };
+            return Err(format!("PTRACE_ATTACH {pid} failed: {}{hint}", std::io::Error::last_os_error()));
+        }
+        let mut status = 0;
+        libc::waitpid(pid as libc::pid_t, &mut status, 0);
+        let steps = steps.clamp(1, 64);
+        let mut out = vec![format!("Single-step  pid {pid}, up to {steps} instructions"), format!("ptrace_scope {}", scope.trim())];
+        let mut fmt = NasmFormatter::new();
+        for i in 0..steps {
+            let mut regs: libc::user_regs_struct = std::mem::zeroed();
+            if libc::ptrace(libc::PTRACE_GETREGS, pid as libc::pid_t, 0, &mut regs as *mut _ as *mut libc::c_void) != 0 {
+                out.push("GETREGS failed".into());
+                break;
+            }
+            let mut decoded = String::new();
+            if let Ok(bytes) = read_bytes(pid, regs.rip, 15) {
+                if !bytes.is_empty() {
+                    let mut dec = Decoder::with_ip(64, &bytes, regs.rip, DecoderOptions::NONE);
+                    let instr = dec.decode();
+                    if !instr.is_invalid() {
+                        let mut text = String::new();
+                        fmt.format(&instr, &mut text);
+                        decoded = text;
+                    }
+                }
+            }
+            out.push(format!("  {i:>2}. rip {:#018x}  {:<42} rax {:#x} rdi {:#x} rsi {:#x}", regs.rip, decoded, regs.rax, regs.rdi, regs.rsi));
+            if libc::ptrace(libc::PTRACE_SINGLESTEP, pid as libc::pid_t, 0, 0) == -1 {
+                out.push("PTRACE_SINGLESTEP failed".into());
+                break;
+            }
+            if libc::waitpid(pid as libc::pid_t, &mut status, 0) < 0 {
+                out.push("waitpid failed".into());
+                break;
+            }
+            if libc::WIFEXITED(status) {
+                out.push(format!("  process exited with code {}", libc::WEXITSTATUS(status)));
+                break;
+            }
+            if libc::WIFSIGNALED(status) {
+                out.push(format!("  process terminated by signal {}", libc::WTERMSIG(status)));
+                break;
+            }
+        }
+        libc::ptrace(libc::PTRACE_DETACH, pid as libc::pid_t, 0, 0);
+        out.push("Detached; the process was resumed.".into());
+        Ok(out)
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub fn single_step(_pid: u32, _steps: usize) -> Result<Vec<String>, String> {
+    Err("Single-step currently handles x86_64 Linux only.".into())
+}
+
 pub fn read_mem(pid: u32, addr: u64, len: usize) -> Result<Vec<String>, String> {
     #[cfg(target_os = "linux")]
     {
@@ -274,6 +427,24 @@ mod tests {
         let out = attach(child.id()).expect("attach child");
         assert!(out.iter().any(|l| l.contains("RIP")));
         assert!(out.iter().any(|l| l.contains("Detached")));
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    #[ignore]
+    fn breakpoint_and_step_child() {
+        use std::process::Command;
+        let mut child = Command::new("sleep").arg("5").spawn().expect("spawn sleep");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let syscall = fs::read_to_string(format!("/proc/{}/syscall", child.id())).unwrap_or_default();
+        let rip = syscall.split_whitespace().last().and_then(|x| u64::from_str_radix(x.trim_start_matches("0x"), 16).ok());
+        if let Some(rip) = rip {
+            let out = breakpoint(child.id(), rip).expect("breakpoint");
+            assert!(out.iter().any(|l| l.contains("Hit") || l.contains("timed out") || l.contains("exited")), "{out:?}");
+        }
+        let out = single_step(child.id(), 3).expect("step");
+        assert!(out.iter().any(|l| l.contains("rip")), "{out:?}");
         let _ = child.kill();
         let _ = child.wait();
     }
