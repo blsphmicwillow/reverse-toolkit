@@ -76,6 +76,44 @@ impl Engine {
             Engine::Symbolic => "Symbolic solver",
         }
     }
+
+    pub fn capability(self) -> &'static str {
+        match self {
+            Engine::Overview => "format, sections, entropy, hex",
+            Engine::Functions => "ELF/PE/Mach-O symbols, call graph, x86 disassembly, pseudo-C",
+            Engine::Decompile => "approximate pseudo-C from machine code",
+            Engine::Dotnet => "CLI metadata, types, methods, IL",
+            Engine::Evtx => "EVTX events, timeline, detections",
+            Engine::Disassembly => "x86/x64 instruction listing",
+            Engine::Emulate => "bounded x86/x64 micro-emulator",
+            Engine::Strings => "ASCII and UTF-16 extraction",
+            Engine::Detect => "checksec, packer, capa-style and signature checks",
+            Engine::Carve => "embedded files and entropy map",
+            Engine::Yara => "YARA rules",
+            Engine::Secrets => "keys and tokens with redaction",
+            Engine::Indicators => "URLs, domains, IPs, CVEs, ATT&CK",
+            Engine::Packets => "pcap/pcapng, DNS/HTTP/TLS, flow log",
+            Engine::Archive => "zip/apk/jar/OLE, DEX Smali",
+            Engine::Chef => "CyberChef pipeline",
+            Engine::Crack => "hash identification and cracking",
+            Engine::Crypto => "RSA attacks, TLS and certificates",
+            Engine::Exploit => "patterns, encoders, staged payloads",
+            Engine::Recon => "DoH, HTTP banner, crt.sh, usernames",
+            Engine::ThreatIntel => "CISA KEV and Feodo feeds",
+            Engine::PortScan => "TCP connect, versions, OS/TTL",
+            Engine::Sdr => "IQ, FFT, carriers, waterfall",
+            Engine::Rfid => "EM4100, Wiegand, Mifare UID",
+            Engine::Disk => "MBR/GPT, FAT/ext/exFAT/NTFS, extraction",
+            Engine::Memory => "module and string scan",
+            Engine::Proc => "/proc, ptrace registers and stack",
+            Engine::Fuzz => "mutation, crash dedupe",
+            Engine::Sigma => "rules, modifiers, aggregation",
+            Engine::WebCheck => "headers, cookies, CORS, paths",
+            Engine::Plist => "XML/binary plist, Manifest.db",
+            Engine::Cloud => "offline audit, live AWS/Azure/GCP",
+            Engine::Symbolic => "SAT constraints and bounded x86 paths",
+        }
+    }
 }
 
 pub struct Tool {
@@ -247,7 +285,19 @@ pub fn engine_for_ext(cat: &str, name: &str, desc: &str) -> Option<Engine> {
         "theharvester" | "recon-ng" | "spiderfoot" | "maltego-teeth" | "osrframework" | "cloud-enum" | "dnsmap" | "dnscat2" | "dns2tcp" | "whois" | "dnsrecon" | "amass" | "sublist3r" | "maigret" | "sherlock" => return Some(Recon),
         "azurehound" | "bloodhound" | "bloodhound.py" | "snaffler-ng" | "netexec" | "crackmapexec" | "impacket" | "impacket-scripts" | "evil-winrm-py" | "dploot" | "krbrelayx" | "wmi" | "sprayingtoolkit" | "passing-the-hash" | "chntpw" | "reglookup" => return Some(Indicators),
         "kubernetes-helm" | "kustomize" | "cri-tools" | "cilium-cli" | "calico" | "spire" | "cosign" | "slimtoolkit" | "gitleaks" | "docker" => return Some(Cloud),
-        "steghide" | "ciphey" | "cyberchef" | "exe2hexbat" => return Some(Chef),
+        "steghide" | "ciphey" | "cyberchef" | "exe2hexbat" | "snowdrop" => return Some(Chef),
+        "7zip" | "unar" | "unrar-nonfree" | "msitools" | "oletools" => return Some(Archive),
+        "asleap" | "cowpatty" | "cupid-wpa" | "wpa-sycophant" | "redfang" | "berate-ap" | "routerkeygenpc" => return Some(Sdr),
+        "adaptixc2" | "cymothoa" | "isr-evilgrade" | "starkiller" | "atomic-operator" => return Some(Exploit),
+        "bulk-extractor" | "dfdatetime" | "dumpsterdiver" | "exiv2" | "lvm2" | "mdbtools" | "rifiuti2" | "winregfs" | "vboot-utils" => return Some(Disk),
+        "gvm" | "sidguesser" | "ivre" => return Some(PortScan),
+        "scapy" | "dhcpig" | "ftester" | "hexinject" | "iodine" | "ipv6toolkit" | "irpas" | "libfindrtp" | "ligolo-ng" | "miredo" | "netcat" | "snmpcheck" | "thc-ipv6" | "vpnc" | "xplico" | "gsocket" | "tailscale" | "secure-socket-funneling" => return Some(Packets),
+        "colly" | "gophish" | "robotstxt" | "scrappy" | "siege" | "wig-ng" | "witnessme" | "wsgidav" => return Some(WebCheck),
+        "lsof" | "pspy" | "tetragon" | "unhide" => return Some(Proc),
+        "patchleaks" => return Some(Functions),
+        "multiforcer" | "oclgausscrack" | "pskcracker" | "crack" => return Some(Crack),
+        "hexwalk" => return Some(Carve),
+        "python-ldapdomaindump" => return Some(Indicators),
         _ => {}
     }
     let has = |words: &[&str]| words.iter().any(|w| c.contains(w) || hay.contains(w));
@@ -398,13 +448,24 @@ mod tests {
     }
 
     #[test]
+    #[ignore]
+    fn dump_unmapped_kali() {
+        let kali = parse_extended(include_str!("../catalog-kali.txt"));
+        let un: Vec<&ExtTool> = kali.iter().filter(|t| t.tool.engine.is_none()).collect();
+        println!("unmapped {} / {}", un.len(), kali.len());
+        for t in un.iter().take(400) {
+            println!("{} | {}", t.tool.name, t.tool.desc.chars().take(90).collect::<String>());
+        }
+    }
+
+    #[test]
     fn extended_catalogs_parse() {
         let ba = parse_extended(include_str!("../catalog-blackarch.txt"));
         let kali = parse_extended(include_str!("../catalog-kali.txt"));
         assert!(ba.len() > 2800, "blackarch {}", ba.len());
         assert!(kali.len() > 300, "kali {}", kali.len());
         assert!(ba.iter().filter(|t| t.tool.engine.is_some()).count() > 1000, "mapped blackarch");
-        assert!(kali.iter().filter(|t| t.tool.engine.is_some()).count() > 100, "mapped kali");
+        assert!(kali.iter().filter(|t| t.tool.engine.is_some()).count() > 220, "mapped kali");
         let s = ext_stats(&ba);
         assert!(s.mapped > 1000 && s.total > 2800);
         assert!(s.by_engine.iter().any(|(name, _)| name.contains("Functions")));

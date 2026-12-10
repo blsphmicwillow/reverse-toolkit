@@ -170,10 +170,11 @@ while doing the BlackArch/Kali wave.
   coverage view reports mapped/total and per-family counts for both catalogs. Base catalog tests
   remain at 148 tools.
 - Mapping is category/name heuristics (`catalog::engine_for_ext`), not a byte-for-byte port of
-  every upstream tool. The UI says "mapped: <family>" and "reference" rather than claiming
-  full parity.
-- Next in this wave: refine the Kali name map, add per-tool capability notes, and replace the
-  remaining reference rows with engine families as they are implemented.
+  every upstream tool. The UI says "mapped: <family>", the engine's capability line, and
+  "reference" rather than claiming full parity.
+- The Kali name map now covers 267 of 358 packages; the remaining rows are mostly desktop
+  applications, language runtimes, meta packages and libraries that correctly stay references.
+- Next in this wave: keep replacing reference rows as engine families expand.
 - DEX hardening: full Java expression/body decompilation is still Smali-only; the skeleton covers
   types, methods and signatures.
 - Never commit the raw downloaded HTML; the two generated catalog files are the source of truth.

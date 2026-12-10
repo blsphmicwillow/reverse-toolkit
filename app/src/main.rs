@@ -1812,6 +1812,7 @@ impl Toolkit {
                             .when_some(engine, |d, e| d.child(div().px_2().rounded_md().text_xs().bg(rgb(th().good_bg)).text_color(rgb(th().good)).child(format!("mapped: {}", e.label()))))
                             .when(engine.is_none(), |d| d.child(div().px_2().rounded_md().text_xs().bg(rgb(th().surface)).text_color(rgb(th().dim)).child("reference"))),
                     )
+                    .when_some(engine, |d, e| d.child(div().text_xs().text_color(rgb(th().dim)).child(format!("native coverage: {}", e.capability()))))
                     .when(!desc.is_empty(), |d| d.child(div().text_xs().text_color(rgb(th().text)).child(desc)))
                     .child(div().text_xs().text_color(rgb(th().dim)).child(format!("{cat}   {url}"))),
             );
@@ -3819,7 +3820,7 @@ impl Toolkit {
                 match t.engine {
                     Some(e) => {
                         native += 1;
-                        lines.push(format!("{:<30} {}", t.name, e.label()));
+                        lines.push(format!("{:<30} {}  - {}", t.name, e.label(), e.capability()));
                     }
                     None => lines.push(format!("{:<30} reference (link only)", t.name)),
                 }
