@@ -58,6 +58,7 @@ mod sigma;
 mod smali;
 mod supply;
 mod symbolic;
+mod symexec;
 mod terminal;
 mod theme;
 mod webcheck;
@@ -100,7 +101,7 @@ struct Builtin {
 }
 
 const BUILTINS: &[Builtin] = &[
-    Builtin { name: "Analyze file", desc: "Static analysis: overview, functions, call graph, disassembly, emulator, strings, detect, carve, YARA, secrets, packets, archives, .NET IL, event logs.", group: "Analysis", key: "analyze" },
+    Builtin { name: "Analyze file", desc: "Static analysis: overview, functions, call graph, disassembly, emulator, symbolic paths, strings, detect, carve, YARA, secrets, packets, archives, .NET IL, event logs.", group: "Analysis", key: "analyze" },
     Builtin { name: "CyberChef", desc: "Live encoding and decoding recipe with Magic and single-byte XOR brute-force.", group: "Encoding and crypto", key: "chef" },
     Builtin { name: "Crack hash", desc: "Dictionary and incremental cracking for MD5, SHA-1, SHA-256 and NTLM.", group: "Encoding and crypto", key: "crack" },
     Builtin { name: "RSA crypto", desc: "Weak-key attacks: factorisation, small exponent, common modulus, plaintext recovery.", group: "Encoding and crypto", key: "crypto" },
@@ -191,6 +192,7 @@ struct Bundle {
     uefi: Option<uefi::Firmware>, // Some only when the file holds UEFI firmware volumes
     ioc: ioc::Indicators,
     emu: Result<emu::Run, String>,
+    sym: symexec::Report,
     data: Vec<u8>, // empty when the file is bigger than KEEP_DATA_MAX
     pcap: Option<Result<pcap::Capture, String>>, // Some only when the file is a pcap
     archive: Option<Result<archive::Archive, String>>, // Some only when the file is a zip/apk
@@ -253,6 +255,44 @@ fn build_bundle(path: PathBuf) -> Result<Bundle, String> {
         )),
         None => Err("No entry point: the micro-emulator needs an executable.".into()),
     };
+    let sym = match report.entry {
+        Some(entry) if report.arch.starts_with("x86") => {
+            let off = va_to_off(&report.sections, entry).unwrap_or(entry);
+            match data.get(off as usize..).filter(|c| !c.is_empty()) {
+                Some(code) => {
+                    let n = code.len().min(2048);
+                    symexec::run(&code[..n], entry, if report.arch.contains("64") { 64 } else { 32 }, 16, 1500, 12)
+                }
+                None => symexec::Report {
+                    base: entry,
+                    bits: 0,
+                    inputs: 0,
+                    explored: 0,
+                    feasible: 0,
+                    paths: Vec::new(),
+                    note: "Entry point is not backed by file data.".into(),
+                },
+            }
+        }
+        Some(entry) => symexec::Report {
+            base: entry,
+            bits: 0,
+            inputs: 0,
+            explored: 0,
+            feasible: 0,
+            paths: Vec::new(),
+            note: format!("The symbolic executor handles x86 and x64; this file is {}.", report.arch),
+        },
+        None => symexec::Report {
+            base: 0,
+            bits: 0,
+            inputs: 0,
+            explored: 0,
+            feasible: 0,
+            paths: Vec::new(),
+            note: "No entry point: symbolic execution needs an executable image.".into(),
+        },
+    };
     let det = detect::detect(&data, &symbols, &report.strings);
     let carve = carve::scan(&data, 400);
     let emap = carve::entropy_map(&data, (data.len() / 256).max(256));
@@ -277,7 +317,7 @@ fn build_bundle(path: PathBuf) -> Result<Bundle, String> {
     if data.len() > KEEP_DATA_MAX {
         data = Vec::new();
     }
-    Ok(Bundle { report, det, carve, emap, yara, secrets, funcs, cg, dex, dotnet, evtx, office, uefi, ioc, emu, data, pcap, archive, archive_deep })
+    Ok(Bundle { report, det, carve, emap, yara, secrets, funcs, cg, dex, dotnet, evtx, office, uefi, ioc, emu, sym, data, pcap, archive, archive_deep })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -287,6 +327,7 @@ enum Tab {
     CallGraph,
     Disasm,
     Emulate,
+    Symbolic,
     Strings,
     Detect,
     Carve,
@@ -304,6 +345,7 @@ const TABS: &[(Tab, &str)] = &[
     (Tab::CallGraph, "Call graph"),
     (Tab::Disasm, "Disassembly"),
     (Tab::Emulate, "Emulate"),
+    (Tab::Symbolic, "Symbolic"),
     (Tab::Strings, "Strings"),
     (Tab::Detect, "Detect"),
     (Tab::Carve, "Carve"),
@@ -1994,6 +2036,7 @@ impl Toolkit {
             Tab::CallGraph => self.tab_callgraph(b, cx),
             Tab::Disasm => mono_block(capped(&b.report.disasm)).into_any_element(),
             Tab::Emulate => self.tab_emulate(b),
+            Tab::Symbolic => self.tab_symbolic(b),
             Tab::Strings => mono_block(capped(&b.report.strings)).into_any_element(),
             Tab::Detect => self.tab_detect(b),
             Tab::Indicators => self.tab_indicators(b),
@@ -2203,6 +2246,19 @@ impl Toolkit {
                 ))
                 .into_any_element(),
         }
+    }
+
+    fn tab_symbolic(&self, b: &Bundle) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(heading("Bounded symbolic executor: entry point paths"))
+            .child(mono_block(symexec::describe(&b.sym, 20)))
+            .child(div().text_xs().text_color(rgb(th().dim)).child(
+                "The engine marks stack arguments as symbolic bytes, forks on data-dependent branches, and uses the native SAT solver to produce an input for each feasible path. It never runs the file.",
+            ))
+            .into_any_element()
     }
 
     fn tab_indicators(&self, b: &Bundle) -> AnyElement {

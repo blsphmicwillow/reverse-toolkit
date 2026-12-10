@@ -102,7 +102,11 @@ env RUSTUP_TOOLCHAIN=stable \
   random (`app/src/cryptoprim.rs`).
 - Symbolic solver: u8/u16/u32/u64 bit-vector constraints with add/sub/mul/bitwise/shift,
   comparisons and boolean conditions over the pure-Rust varisat SAT backend
-  (`app/src/symbolic.rs`). This is the constraint core; a binary symbolic executor is next.
+  (`app/src/symbolic.rs`). The bounded x86/x64 executor in `app/src/symexec.rs` lifts mov, lea,
+  arithmetic, logic, shifts, cmp/test, push/pop, direct call/ret and jcc into that core, forks on
+  data-dependent branches, and solves for stack argument bytes. It stops at syscalls, symbolic
+  addresses, calls outside the code blob, vectors and unsupported opcodes, with step, path and
+  time budgets.
 - Pcap depth: TCP payloads and stream previews, HTTP detail, ICMP/DHCP/ARP and a small
   Suricata-style alert set and TLS certificate extraction from handshake streams
   (`app/src/pcap.rs`).
@@ -139,8 +143,8 @@ push, update this file.
 8. DONE: Sigma rule parser, EVTX matcher, logsource filters and aggregation/timeframe windows.
 9. DONE: AES-GCM, ChaCha20-Poly1305, HMAC, PBKDF2, scrypt, Argon2id, RSA sign/verify, X25519
    and Ed25519. Certificate CSR generation remains a follow-up.
-10. DONE: SAT-backed bit-vector constraint solver. Next lift the micro-emulator into a bounded
-    symbolic executor and add taint.
+10. DONE: SAT-backed bit-vector solver and a bounded x86/x64 symbolic executor with a Symbolic
+    analysis tab. Taint tracking remains a follow-up.
 11. DONE: TCP payload/stream summaries, HTTP detail, ICMP/ARP/DHCP and payload alerts. Next add
     TLS certificate extraction and flow logs.
 12. DONE: service version detection and active probes. Next add OS/TTL hints.

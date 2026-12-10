@@ -189,7 +189,7 @@ impl Builder {
             Bv::Bin(op, a, b) => {
                 let av = self.eval_bv(a, width, decls)?;
                 match op {
-                    BOp::Shl | BOp::Shr => {
+                    BOp::Shl | BOp::Shr | BOp::Sar => {
                         let Bv::Num(k) = **b else {
                             return Err("shift amount must be a constant number".into());
                         };
@@ -200,6 +200,8 @@ impl Builder {
                                     if i >= k { av[i - k] } else { self.f }
                                 } else if i + k < width as usize {
                                     av[i + k]
+                                } else if *op == BOp::Sar && width > 0 {
+                                    av[width as usize - 1]
                                 } else {
                                     self.f
                                 }
@@ -220,7 +222,7 @@ impl Builder {
                             BOp::And => av.iter().zip(&bv).map(|(x, y)| self.and(*x, *y)).collect(),
                             BOp::Or => av.iter().zip(&bv).map(|(x, y)| self.or(*x, *y)).collect(),
                             BOp::Xor => av.iter().zip(&bv).map(|(x, y)| self.xor(*x, *y)).collect(),
-                            BOp::Shl | BOp::Shr => unreachable!(),
+                            BOp::Shl | BOp::Shr | BOp::Sar => unreachable!(),
                         };
                         Ok(r)
                     }
@@ -232,13 +234,25 @@ impl Builder {
                 let zero = self.const_bv(0, width);
                 Ok(self.sub(&zero, &av))
             }
+            Bv::Zext(a, from, _) => {
+                let bits = self.eval_bv(a, *from, decls)?;
+                Ok(self.resize(&bits, width))
+            }
+            Bv::Trunc(a, from, _) => {
+                let bits = self.eval_bv(a, *from, decls)?;
+                Ok(self.resize(&bits, width))
+            }
+            Bv::Cond(c) => {
+                let lit = self.eval_bool(c, decls)?;
+                Ok(self.resize(&[lit], width))
+            }
         }
     }
 
     fn eval_bool(&mut self, e: &Bool, decls: &BTreeMap<String, u8>) -> Result<Lit, String> {
         match e {
             Bool::Cmp(op, a, b) => {
-                let width = bv_width(a, decls).max(bv_width(b, decls)).max(8);
+                let width = bv_width(a, decls).max(bv_width(b, decls)).max(1);
                 let av = self.eval_bv(a, width, decls)?;
                 let bv = self.eval_bv(b, width, decls)?;
                 Ok(match op {
@@ -279,16 +293,22 @@ impl Builder {
 // ---------------------------------------------------------------------------------------------
 // Parser
 
-#[derive(Clone, Debug)]
-enum Bv {
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Bv {
     Var(String),
     Num(u64),
     Bin(BOp, Box<Bv>, Box<Bv>),
     Un(UOp, Box<Bv>),
+    /// Zero-extend from the first width to the second.
+    Zext(Box<Bv>, u8, u8),
+    /// Keep the low bits, from the first width to the second.
+    Trunc(Box<Bv>, u8, u8),
+    /// A boolean condition as a 1-bit value.
+    Cond(Box<Bool>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum BOp {
+pub(crate) enum BOp {
     Add,
     Sub,
     Mul,
@@ -297,16 +317,17 @@ enum BOp {
     Xor,
     Shl,
     Shr,
+    Sar,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum UOp {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum UOp {
     Not,
     Neg,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Cmp {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Cmp {
     Eq,
     Ne,
     Lt,
@@ -315,8 +336,8 @@ enum Cmp {
     Ge,
 }
 
-#[derive(Clone, Debug)]
-enum Bool {
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Bool {
     Cmp(Cmp, Bv, Bv),
     And(Box<Bool>, Box<Bool>),
     Or(Box<Bool>, Box<Bool>),
@@ -335,7 +356,36 @@ fn bv_width(e: &Bv, decls: &BTreeMap<String, u8>) -> u8 {
         Bv::Num(_) => 0,
         Bv::Bin(_, a, b) => bv_width(a, decls).max(bv_width(b, decls)),
         Bv::Un(_, a) => bv_width(a, decls),
+        Bv::Zext(_, _, to) | Bv::Trunc(_, _, to) => *to,
+        Bv::Cond(_) => 1,
     }
+}
+
+/// Solve a bit-vector constraint built by the binary symbolic executor. Returns one model
+/// per declared variable, or None when the constraint is unsatisfiable.
+pub(crate) fn solve_constraint(decls: &BTreeMap<String, u8>, constraint: &Bool) -> Result<Option<BTreeMap<String, u64>>, String> {
+    let mut b = Builder::new();
+    for (name, width) in decls {
+        b.declare(name, *width);
+    }
+    let lit = b.eval_bool(constraint, decls)?;
+    b.s.add_clause(&[lit]);
+    if !b.s.solve().map_err(|e| format!("SAT solver: {e}"))? {
+        return Ok(None);
+    }
+    let model: HashMap<Var, bool> = b.s.model().unwrap_or_default().into_iter().map(|l| (l.var(), l.is_positive())).collect();
+    let mut out = BTreeMap::new();
+    for (name, (width, bits)) in &b.vars {
+        let mut value = 0u64;
+        for (i, lit) in bits.iter().enumerate() {
+            if *model.get(&lit.var()).unwrap_or(&false) {
+                value |= 1u64 << i;
+            }
+        }
+        let mask = if *width == 64 { u64::MAX } else { (1u64 << width) - 1 };
+        out.insert(name.clone(), value & mask);
+    }
+    Ok(Some(out))
 }
 
 fn parse(input: &str) -> Result<Parsed, String> {
