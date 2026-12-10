@@ -19,6 +19,7 @@ pub struct Key {
     pub mtime: String,
     pub values: Vec<Value>,
     pub subkeys: usize,
+    pub security: Option<String>,
 }
 
 pub struct Report {
@@ -162,6 +163,63 @@ impl<'a> Hive<'a> {
         Some(Value { name, ty, data })
     }
 
+    fn security(&self, key_off: u32) -> Option<String> {
+        let nk = self.cell(key_off)?;
+        if nk.get(..2)? != b"nk" {
+            return None;
+        }
+        let sk = self.cell(u32le(nk, 0x2c))?;
+        if sk.get(..2)? != b"sk" {
+            return None;
+        }
+        let desc = sk.get(0x14..)?;
+        let owner = u32le(desc, 4) as usize;
+        let group = u32le(desc, 8) as usize;
+        let dacl = u32le(desc, 16) as usize;
+        let mut parts = Vec::new();
+        if owner > 0 {
+            if let Some(sid) = sid_string(&desc[owner..]) {
+                parts.push(format!("owner {sid}"));
+            }
+        }
+        if group > 0 {
+            if let Some(sid) = sid_string(&desc[group..]) {
+                parts.push(format!("group {sid}"));
+            }
+        }
+        if dacl > 0 && dacl + 8 <= desc.len() {
+            let count = u16le(desc, dacl + 4) as usize;
+            let mut aces = Vec::new();
+            let mut p = dacl + 8;
+            for _ in 0..count.min(64) {
+                if p + 8 > desc.len() {
+                    break;
+                }
+                let ty = desc[p];
+                let size = u16le(desc, p + 2) as usize;
+                if size < 8 || p + size > desc.len() {
+                    break;
+                }
+                let mask = u32le(desc, p + 4);
+                let kind = match ty {
+                    0 => "allow",
+                    1 => "deny",
+                    2 => "audit",
+                    _ => "ace",
+                };
+                let sid = sid_string(&desc[p + 8..]).unwrap_or_else(|| "-".into());
+                aces.push(format!("{kind} {mask:#x} {sid}"));
+                p += size;
+            }
+            if aces.is_empty() {
+                parts.push(format!("DACL {count} ACEs"));
+            } else {
+                parts.push(format!("DACL {count} ACEs: {}", aces.iter().take(4).cloned().collect::<Vec<_>>().join("; ")));
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join("  "))
+    }
+
     fn data_cell(&self, off: u32, size: usize) -> Option<Vec<u8>> {
         let d = self.cell(off)?;
         if d.get(..2) == Some(b"db") {
@@ -184,6 +242,20 @@ impl<'a> Hive<'a> {
             Some(d[..d.len().min(size)].to_vec())
         }
     }
+}
+
+fn sid_string(d: &[u8]) -> Option<String> {
+    let revision = *d.first()?;
+    let count = *d.get(1)? as usize;
+    if count > 15 || d.len() < 8 + count * 4 {
+        return None;
+    }
+    let authority = d.get(2..8)?.iter().fold(0u64, |acc, b| (acc << 8) | *b as u64);
+    let mut out = format!("S-{revision}-{authority}");
+    for i in 0..count {
+        out.push_str(&format!("-{}", u32le(d, 8 + i * 4)));
+    }
+    Some(out)
 }
 
 fn format_data(ty: u32, data: &[u8]) -> String {
@@ -289,7 +361,7 @@ pub fn parse(data: &[u8], max_keys: usize) -> Result<Report, String> {
             }
         }
         if !values.is_empty() || depth <= 1 || ["run", "services", "winlogon", "userinit", "appinit", "image file execution"].iter().any(|k| path.to_ascii_lowercase().contains(k)) {
-            report.keys_out.push(Key { path: path.clone(), mtime: filetime(mtime), values, subkeys: subkeys as usize });
+            report.keys_out.push(Key { path: path.clone(), mtime: filetime(mtime), values, subkeys: subkeys as usize, security: hive.security(off) });
         }
         if depth < 12 && subkeys > 0 {
             let mut subs = Vec::new();
@@ -445,6 +517,14 @@ mod tests {
         assert!(text.contains("ROOT\\Run"), "{text}");
         assert!(text.contains("REG_SZ"), "{text}");
         assert!(r.deleted.iter().any(|(n, _, _)| n == "Hidden"), "{:?}", r.deleted);
+    }
+
+    #[test]
+    fn sid_formatting() {
+        let sid = [1, 1, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0];
+        assert_eq!(sid_string(&sid).as_deref(), Some("S-1-5-32"));
+        let admin = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0];
+        assert_eq!(sid_string(&admin).as_deref(), Some("S-1-5-32-544"));
     }
 
     #[test]

@@ -96,8 +96,8 @@ env RUSTUP_TOOLCHAIN=stable \
   Volatility-style kernel symbol tables.
 - Registry hives: native regf parser for nk/vk cells, lf/lh/li/ri lists, resident and big-data
   values, timestamps, typed value rendering, Run/RunOnce/Winlogon/Services/IFEO persistence
-  paths, and unlinked/deleted key cells from an aligned cell carve (`app/src/registry.rs`),
-  shown as an analysis tab for .hive/.dat files.
+  paths, owner/group/DACL security descriptors, and unlinked/deleted key cells from an aligned
+  cell carve (`app/src/registry.rs`), shown as an analysis tab for .hive/.dat files.
 - Live process/debugger: /proc list, maps, threads, fds, sockets and environment names, x86_64
   ptrace attach with registers/bytes/stack, an RBP-chain call stack with module offsets and ELF symbols,
   per-thread backtraces, DWARF file:line resolution when debug info is present, one-shot
