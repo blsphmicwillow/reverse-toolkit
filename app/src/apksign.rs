@@ -168,8 +168,23 @@ fn verify_signature(alg: u32, pubkey_der: &[u8], signed: &[u8], sig: &[u8]) -> &
             let Ok(sig) = p256::ecdsa::Signature::from_der(sig) else { return "bad ECDSA DER signature" };
             if vk.verify(signed, &sig).is_ok() { "valid" } else { "INVALID" }
         }
-        0x0202 => "ECDSA P-256 SHA-512 (not verified in this build)",
-        0x0301 => "DSA (not verified in this build)",
+        0x0202 => {
+            use p256::ecdsa::signature::hazmat::PrehashVerifier;
+            use p256::pkcs8::DecodePublicKey;
+            let Ok(vk) = p256::ecdsa::VerifyingKey::from_public_key_der(pubkey_der) else { return "no ECDSA P-256 key" };
+            let Ok(sig) = p256::ecdsa::Signature::from_der(sig) else { return "bad ECDSA DER signature" };
+            let digest = Sha512::digest(signed);
+            if vk.verify_prehash(&digest, &sig).is_ok() { "valid" } else { "INVALID" }
+        }
+        0x0301 => {
+            use dsa::pkcs8::der::Decode;
+            use dsa::signature::Verifier;
+            let Ok(spki) = dsa::pkcs8::SubjectPublicKeyInfoRef::from_der(pubkey_der) else { return "no DSA public key" };
+            let Ok(vk) = dsa::VerifyingKey::try_from(spki) else { return "bad DSA key" };
+            use dsa::signature::SignatureEncoding;
+            let Ok(sig) = dsa::Signature::from_der(sig) else { return "bad DSA DER signature" };
+            if vk.verify(signed, &sig).is_ok() { "valid" } else { "INVALID" }
+        }
         _ => "unknown algorithm",
     }
 }
@@ -213,9 +228,6 @@ fn report_scheme(value: &[u8], v3: bool, data: &[u8], block: &Block, lines: &mut
         let mut q = 0usize;
         let Some(digests) = lp(signed, &mut q) else { continue };
         let Some(certs) = lp(signed, &mut q) else { continue };
-        if v3 {
-            q = q.saturating_add(8);
-        }
         for rec in lp_seq(digests).iter().take(4) {
             let alg = le32(rec, 0);
             let mut rp = 4usize;
@@ -267,7 +279,7 @@ pub fn scan(data: &[u8]) -> Vec<String> {
         lines.push("No v2/v3 signer records were readable (v1-only or a truncated block).".into());
     }
     lines.push(String::new());
-    lines.push("Read-only APK Signature Scheme analysis. Digests cover the ZIP entries, central directory and patched EOCD in 1 MiB chunks. RSA PKCS#1/PSS and ECDSA P-256 SHA-256 are verified; SHA-512 ECDSA and DSA are reported only.".into());
+    lines.push("Read-only APK Signature Scheme analysis. Digests cover the ZIP entries, central directory and patched EOCD in 1 MiB chunks. RSA PKCS#1/PSS, ECDSA P-256 SHA-256/SHA-512 and DSA SHA-256 are verified.".into());
     lines
 }
 
@@ -283,6 +295,24 @@ mod tests {
         assert_eq!(a, same);
         assert_ne!(a, b);
         assert_eq!(a.len(), 32);
+    }
+
+    #[test]
+    fn ecdsa_p256_sha512_and_dsa() {
+        use p256::ecdsa::signature::hazmat::PrehashSigner;
+        use p256::pkcs8::EncodePublicKey;
+        let sk = p256::ecdsa::SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+        let digest = Sha512::digest(b"signed-data");
+        let sig: p256::ecdsa::Signature = sk.sign_prehash(&digest).unwrap();
+        let der = sk.verifying_key().to_public_key_der().unwrap();
+        assert_eq!(verify_signature(0x0202, der.as_bytes(), b"signed-data", sig.to_der().as_bytes()), "valid");
+        #[allow(deprecated)]
+        let components = dsa::Components::generate(&mut rsa::rand_core::OsRng, dsa::KeySize::DSA_1024_160);
+        let dsa_key = dsa::SigningKey::generate(&mut rsa::rand_core::OsRng, components);
+        use dsa::signature::{Signer, SignatureEncoding};
+        let dsig: dsa::Signature = dsa_key.sign(b"signed-data");
+        let dpk = dsa_key.verifying_key().to_public_key_der().unwrap();
+        assert_eq!(verify_signature(0x0301, dpk.as_bytes(), b"signed-data", &dsig.to_vec()), "valid");
     }
 
     #[test]

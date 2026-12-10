@@ -49,7 +49,7 @@ env RUSTUP_TOOLCHAIN=stable \
 - Checkpoint commits: `ecfc8b4` (GuardDuty/CloudTrail), `1d7271f` (catalog wave 2),
   `0ec4d92` (RDS posture), `3afd9ad` (registry DACL), `a61230e` (Java loops), `1a9fdbb`
   (APK signing), `4916f8a` (CSR), `17a38d4` (symbolized stack). `git log -1` is authoritative.
-- Test suite: 280 passed, 28 ignored, full suite green. Includes real ext4, synthetic exFAT,
+- Test suite: 281 passed, 28 ignored, full suite green. Includes real ext4, synthetic exFAT,
   NTFS testfs1, DEX Smali/Java bodies, a synthetic registry hive, SigV4, PBKDF2/scrypt, symbolic
   solver and executor vectors.
 - 33 engine families, 148 catalog tools in 15 categories.
@@ -78,8 +78,8 @@ env RUSTUP_TOOLCHAIN=stable \
   `.dex` and APK entries. For loops and compound conditionals still use labels.
 - APK: `classes.dex` is extracted and shown as Smali/Java in the Archive tab. The v2/v3/v3.1
   APK Signing Block reader lists signer certificates and SDK ranges, checks the 1 MiB chunked
-  content digest and verifies RSA PKCS#1/PSS plus ECDSA P-256 SHA-256 signatures
-  (`app/src/apksign.rs`). Validated against a real v3.1 + v2 signed APK.
+  content digest and verifies RSA PKCS#1/PSS, ECDSA P-256 SHA-256/SHA-512 and DSA SHA-256
+  signatures (`app/src/apksign.rs`). Validated against a real v3.1 + v2 signed APK.
 - Disk images: MBR and GPT partition tables, FAT12/16/32 listing with long names and deleted
   entries, ext2/3/4 directory traversal with inode numbers and mtime, and a file timeline
   (`app/src/disk.rs`). Deleted ext directory entries and unlinked inodes are listed with
@@ -179,8 +179,7 @@ The original list is complete. Continue with these, one per batch:
 
 1. Java control flow: for loops and compound conditionals from the DEX CFG. Forward ifs,
    if/else, while and do-while blocks are structured; the rest still uses labels.
-2. APK: v2/v3/v3.1 parsing and ECDSA P-256 SHA-256 verification are done. ECDSA SHA-512 and
-   DSA verification remain.
+2. DONE: APK v2/v3/v3.1 parsing and RSA, ECDSA P-256 and DSA verification.
 3. Process: PDB/PE symbol resolution for Windows dumps. ELF symbols, DWARF file:line and
    per-thread backtraces are done.
 4. Registry: transaction log replay (LOG1/LOG2) and big-data value vectors. Security
