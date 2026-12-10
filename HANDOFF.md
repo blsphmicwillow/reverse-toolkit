@@ -83,6 +83,8 @@ env RUSTUP_TOOLCHAIN=stable \
   triggering inputs (`app/src/fuzz.rs`).
 - Plists and iOS backups: XML/binary plists, key rendering, Manifest.db inventory and MVT-style
   indicators (`app/src/plistscan.rs`).
+- Web security checks: headers, cookies, CORS, methods and sensitive paths with soft-404
+  avoidance (`app/src/webcheck.rs`).
 - Existing utilities: CyberChef pipeline, hash cracker, RSA attacks, exploit kit, port scan, web
   discovery, fingerprint, TLS, JWT, hash ID, base/checksum/UUID/PEM/CIDR/epoch, flights, OSINT
   cameras, threat intel, Arch/Kali terminal.
@@ -102,8 +104,7 @@ push, update this file.
    input minimization.
 6. DONE: plist rendering and Manifest.db inventory. Next add encrypted-backup metadata and
    more MVT indicators.
-7. Web scanning: active low-impact checks (security headers, cookies, CORS, methods, exposed
-   files, TLS), Nuclei-style templates (ZAP/Nuclei side).
+7. DONE: low-impact web checks. Next add Nuclei-style template loading and TLS token checks.
 8. Sigma: rule parser and event matcher over the EVTX timeline.
 9. Crypto primitives: AES-GCM, ChaCha20-Poly1305, X25519, Ed25519, hashing/encodings
    (OpenSSL/libsodium job).

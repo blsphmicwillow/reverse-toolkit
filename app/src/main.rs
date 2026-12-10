@@ -56,6 +56,7 @@ mod smali;
 mod supply;
 mod terminal;
 mod theme;
+mod webcheck;
 mod tlsinspect;
 mod transforms;
 mod uefi;
@@ -109,6 +110,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "Web content discovery", desc: "Probe common paths and rank responses by status and size.", group: "Network", key: "web" },
     Builtin { name: "Web fingerprint / WAF", desc: "Headers, cookies, framework, server and WAF signatures.", group: "Network", key: "fp" },
     Builtin { name: "TLS / certificate scan", desc: "Handshake, certificate chain, ciphers and protocol details.", group: "Network", key: "tls" },
+    Builtin { name: "Web security checks", desc: "Headers, cookie flags, CORS, allowed methods and sensitive paths with soft-404 avoidance.", group: "Network", key: "webcheck" },
     Builtin { name: "Recon (live)", desc: "DNS-over-HTTPS A/AAAA/MX/NS/TXT, reverse DNS, subdomains and HTTP banner.", group: "Network", key: "recon" },
     Builtin { name: "Username search", desc: "Sherlock / Maigret style username enumeration across 30 public sites, with blocked-vs-absent reporting.", group: "OSINT and live data", key: "username" },
     Builtin { name: "Threat intel (live)", desc: "CVE and IP reputation from keyless public feeds.", group: "Network", key: "ti" },
@@ -332,6 +334,7 @@ enum View {
     Proc,
     Fuzz,
     Plist,
+    WebCheck,
     Coverage,
     Updates,
     Settings,
@@ -420,6 +423,10 @@ struct Toolkit {
     plist_out: Option<Vec<String>>,
     plist_busy: bool,
     _plist_job: Option<Task<()>>,
+    wc_input: String,
+    wc_out: Option<Vec<String>>,
+    wc_busy: bool,
+    _wc_job: Option<Task<()>>,
     crypto_input: String,
     crypto_out: Option<Vec<String>>,
     jwt_input: String,
@@ -634,6 +641,10 @@ impl Toolkit {
             plist_out: None,
             plist_busy: false,
             _plist_job: None,
+            wc_input: String::new(),
+            wc_out: None,
+            wc_busy: false,
+            _wc_job: None,
             crypto_input: String::new(),
             crypto_out: None,
             jwt_input: String::new(),
@@ -786,6 +797,7 @@ impl Toolkit {
             "proc" => self.go(View::Proc, cx),
             "fuzz" => self.go(View::Fuzz, cx),
             "plist" => self.go(View::Plist, cx),
+            "webcheck" => self.go(View::WebCheck, cx),
             "term" => {
                 self.term.open();
                 self.term_tick(cx);
@@ -1203,6 +1215,29 @@ impl Toolkit {
         }));
     }
 
+    fn start_webcheck(&mut self, cx: &mut Context<Self>) {
+        if self.wc_busy {
+            return;
+        }
+        let target = self.wc_input.trim().to_string();
+        if target.is_empty() {
+            self.wc_out = Some(vec!["Enter a URL or host first.".into()]);
+            return cx.notify();
+        }
+        self.wc_busy = true;
+        self.wc_out = Some(vec![format!("Checking {target}...")]);
+        cx.notify();
+        self._wc_job = Some(cx.spawn(async move |this, cx| {
+            let lines = cx.background_executor().spawn(async move { webcheck::scan(&target) }).await;
+            this.update(cx, |this, cx| {
+                this.wc_busy = false;
+                this.wc_out = Some(lines);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn start_crack(&mut self, cx: &mut Context<Self>) {
         let target = self.crack_input.trim().to_string();
         if target.is_empty() {
@@ -1261,6 +1296,7 @@ impl Toolkit {
             View::Proc => Some(&mut self.proc_input),
             View::Fuzz => Some(&mut self.fuzz_input),
             View::Plist => Some(&mut self.plist_input),
+            View::WebCheck => Some(&mut self.wc_input),
             View::Clippy => Some(&mut self.clippy_input),
             _ => None,
         };
@@ -1311,8 +1347,9 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Proc) => return self.start_proc(cx),
             "enter" if matches!(self.view, View::Fuzz) => return self.start_fuzz(cx),
             "enter" if matches!(self.view, View::Plist) => return self.start_plist(cx),
+            "enter" if matches!(self.view, View::WebCheck) => return self.start_webcheck(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Memory | View::Proc | View::Fuzz | View::Plist | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Memory | View::Proc | View::Fuzz | View::Plist | View::WebCheck | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -2949,6 +2986,33 @@ impl Toolkit {
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("plist-clip", "Plist / backup", body, cx))).child(mono_block(o))
             })
             .child(div().text_xs().text_color(rgb(th().dim)).child("Read-only. Encrypted backup files are not decrypted; only the Manifest.db metadata is read."))
+            .into_any_element()
+    }
+
+    fn render_webcheck(&self, cx: &mut Context<Self>) -> AnyElement {
+        let run_label = if self.wc_busy { "Checking..." } else { "Check (Enter)" };
+        div()
+            .id("webcheck")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().child(self.back(cx)).child(button("run-wc", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_webcheck(cx)))))
+            .child(div().text_lg().child("Web security checks (native)"))
+            .child(div().text_sm().text_color(rgb(th().warn)).child("For authorized targets only. Low-impact GET/OPTIONS checks, no exploitation."))
+            .child(div().text_sm().text_color(rgb(th().muted)).child(
+                "ZAP / Nuclei style safe checks: HSTS, CSP, clickjacking, nosniff, referrer and permissions policy, cookie flags, CORS reflection or wildcard, advertised methods, and a sensitive-path probe with soft-404 avoidance.",
+            ))
+            .child(heading("URL or host - type or Ctrl+V, then Enter"))
+            .child(mono_block(vec![format!("{}|", self.wc_input)]))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: https://example.com   example.com   http://127.0.0.1:8080"))
+            .when_some(self.wc_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("wc-clip", "Web security checks", body, cx))).child(mono_block(o))
+            })
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Only a handful of requests; no payloads, no brute force, no SQL injection tests."))
             .into_any_element()
     }
 
@@ -4829,6 +4893,7 @@ impl Render for Toolkit {
             View::Proc => self.render_proc(cx),
             View::Fuzz => self.render_fuzz(cx),
             View::Plist => self.render_plist(cx),
+            View::WebCheck => self.render_webcheck(cx),
             View::PortScan => self.render_scan(cx),
             View::WebDisco => self.render_web(cx),
             View::Fingerprint => self.render_fp(cx),
