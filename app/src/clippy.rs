@@ -119,24 +119,51 @@ pub fn reel_timeline(names: &[&str]) -> (Vec<(u64, usize)>, u64) {
 /// Open the output sink, falling back to another device/config if the default fails (the
 /// default may be a suspended or unusable device).
 fn open_sink() -> Option<rodio::MixerDeviceSink> {
-    rodio::DeviceSinkBuilder::from_default_device().ok()?.open_sink_or_fallback().ok().or_else(|| rodio::DeviceSinkBuilder::open_default_sink().ok())
+    let mut sink = rodio::DeviceSinkBuilder::from_default_device().ok().and_then(|b| b.open_sink_or_fallback().ok()).or_else(|| rodio::DeviceSinkBuilder::open_default_sink().ok())?;
+    sink.log_on_drop(false);
+    Some(sink)
 }
 
-/// Play one sound once, fire-and-forget. Used as the "Clippy spoke" chime on reply
-/// completion, so there is always an audible cue even when the reply was generated fast.
-/// `which` is a 1-based index into SOUNDS.
-pub fn chime(which: usize) {
-    std::thread::spawn(move || {
-        let Some(mut sink) = open_sink() else { return };
-        sink.log_on_drop(false);
-        if let Some(bytes) = which.checked_sub(1).and_then(|i| SOUNDS.get(i)) {
-            if let Ok(src) = rodio::Decoder::new(std::io::Cursor::new(*bytes)) {
-                sink.mixer().add(src);
-                // Keep the sink (and its stream) alive until the clip has finished.
-                std::thread::sleep(std::time::Duration::from_millis(1500));
-            }
+/// One output sink kept open for the whole app. Opening a fresh device sink per sound makes
+/// PipeWire/PulseAudio drop the first clip: the stream's link isn't routed and unmuted until
+/// tens of milliseconds after it opens, so a short cue finishes before anything is audible.
+/// A warm, persistent sink has its link already established, so even brief clips play.
+static SINK: std::sync::OnceLock<std::sync::Mutex<Option<rodio::MixerDeviceSink>>> = std::sync::OnceLock::new();
+
+/// Mix `src` into the shared sink. Opens it on first use and retries if a previous open failed
+/// (a device can appear after launch). Returns false when no audio device is available.
+fn play(src: rodio::buffer::SamplesBuffer) -> bool {
+    let cell = SINK.get_or_init(|| std::sync::Mutex::new(open_sink()));
+    let Ok(mut guard) = cell.lock() else { return false };
+    if guard.is_none() {
+        *guard = open_sink();
+    }
+    match guard.as_mut() {
+        Some(sink) => {
+            sink.mixer().add(src);
+            true
         }
-    });
+        None => false,
+    }
+}
+
+/// Decode one bundled ogg (1-based index into SOUNDS) into a buffered source, so the whole clip
+/// is in memory and can be handed to the shared sink without holding a decoder across threads.
+fn clip(which: usize) -> Option<rodio::buffer::SamplesBuffer> {
+    use rodio::Source;
+    let bytes = which.checked_sub(1).and_then(|i| SOUNDS.get(i))?;
+    let dec = rodio::Decoder::new(std::io::Cursor::new(*bytes)).ok()?;
+    let ch = dec.channels();
+    let hz = dec.sample_rate();
+    Some(rodio::buffer::SamplesBuffer::new(ch, hz, dec.collect::<Vec<f32>>()))
+}
+
+/// Play one sound once, fire-and-forget. Used as the "Clippy spoke" chime on reply completion,
+/// so there is always an audible cue even when the reply was generated fast.
+pub fn chime(which: usize) {
+    if let Some(src) = clip(which) {
+        play(src);
+    }
 }
 
 /// Play a reel's sounds on a loop, in step with its animation, until the returned flag
@@ -150,8 +177,6 @@ pub fn speak(names: &'static [&'static str]) -> Arc<std::sync::atomic::AtomicBoo
         if cues.is_empty() || len == 0 {
             return;
         }
-        let Some(mut sink) = open_sink() else { return };
-        sink.log_on_drop(false);
         let start = std::time::Instant::now();
         let mut lap = 0u64;
         'outer: loop {
@@ -163,10 +188,8 @@ pub fn speak(names: &'static [&'static str]) -> Arc<std::sync::atomic::AtomicBoo
                     }
                     std::thread::sleep(std::time::Duration::from_millis(15));
                 }
-                if let Some(bytes) = id.checked_sub(1).and_then(|i| SOUNDS.get(i)) {
-                    if let Ok(src) = rodio::Decoder::new(std::io::Cursor::new(*bytes)) {
-                        sink.mixer().add(src);
-                    }
+                if let Some(src) = clip(id) {
+                    play(src);
                 }
             }
             lap += 1;
