@@ -176,7 +176,7 @@ jobs:
             name: reverse-toolkit
             version: "$VERSION"
             origin: misc/reverse-toolkit
-            prefix: /
+            prefix: /usr/local
             comment: "Native reverse engineering and security toolkit"
             maintainer: "blsphmicwillow"
             www: "https://github.com/blsphmicwillow/reverse-toolkit"
@@ -185,7 +185,7 @@ jobs:
             categories: [security, devel]
             desc: "Native Rust reverse engineering and security toolkit"
             EOF
-            pkg create -m +MANIFEST -r stage -o .
+            pkg create -M +MANIFEST -r stage -o .
             mv reverse-toolkit-*.pkg reverse-toolkit-freebsd-x86_64.pkg
       - uses: actions/upload-artifact@v4
         if: always()
