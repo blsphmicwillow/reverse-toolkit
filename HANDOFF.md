@@ -74,9 +74,9 @@ env RUSTUP_TOOLCHAIN=stable \
   (`app/src/recon.rs`).
 - Android DEX: header/classes plus method code decoded to Smali with the native Rust `dex` and
   `dalvik` crates (`app/src/dex.rs`, `app/src/smali.rs`). A linear Java expression body lifts
-  common opcodes (constants, moves, fields, calls, arithmetic, branches by label, arrays,
-  returns) and a method-level xref table for `.dex` and APK entries; control flow is not yet
-  structured into blocks.
+  common opcodes (constants, moves, fields, calls, arithmetic, branches, arrays, returns),
+  simple forward-if blocks, and a method-level xref table for `.dex` and APK entries. If/else,
+  loops and compound conditionals still use labels.
 - APK: `classes.dex` is extracted and shown as Smali/Java in the Archive tab. The v2/v3/v3.1
   APK Signing Block reader lists signer certificates and SDK ranges, checks the 1 MiB chunked
   content digest and verifies RSA PKCS#1/PSS plus ECDSA P-256 SHA-256 signatures
@@ -178,8 +178,8 @@ push, update this file.
 
 The original list is complete. Continue with these, one per batch:
 
-1. Java control flow: structure if/else and loops from the DEX CFG. The current view is linear
-   with labels, not structured blocks.
+1. Java control flow: if/else and loops from the DEX CFG. Simple forward ifs are structured;
+   the rest still uses labels.
 2. APK: ECDSA P-256 SHA-256 is verified and v3/v3.1 blocks are parsed. ECDSA SHA-512 and DSA
    verification remain.
 3. Process: PDB/PE symbol resolution for Windows dumps. ELF symbols, DWARF file:line and

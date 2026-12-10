@@ -219,6 +219,15 @@ pub fn java_source(methods: &[SmaliMethod], max_classes: usize) -> Vec<String> {
     out
 }
 
+fn branch_offset(rest: &str) -> Option<i32> {
+    if let Some((_, off)) = rest.rsplit_once(' ') {
+        if let Ok(v) = off.trim().trim_start_matches('+').parse::<i32>() {
+            return Some(v);
+        }
+    }
+    rest.rsplit(',').next().and_then(|x| x.trim().trim_start_matches('+').parse::<i32>().ok())
+}
+
 fn java_body(m: &SmaliMethod) -> Vec<String> {
     use std::collections::{BTreeMap, BTreeSet};
     let mut out = Vec::new();
@@ -234,15 +243,9 @@ fn java_body(m: &SmaliMethod) -> Vec<String> {
             continue;
         }
         let (op, rest) = text.split_once(' ').unwrap_or((text, ""));
-        for (kind, target) in [("if-", true), ("goto", true)] {
-            if kind == "if-" && op.starts_with(kind) {
-                if let Some(off) = rest.rsplit(',').next().and_then(|x| x.trim().trim_start_matches('+').parse::<i32>().ok()) {
-                    targets.insert((pc as i32 + off) as usize);
-                }
-            } else if op == "goto" && target {
-                if let Some(off) = rest.trim().trim_start_matches('+').parse::<i32>().ok() {
-                    targets.insert((pc as i32 + off) as usize);
-                }
+        if op.starts_with("if-") || op == "goto" {
+            if let Some(off) = branch_offset(rest) {
+                targets.insert((pc as i32 + off) as usize);
             }
         }
     }
@@ -463,6 +466,48 @@ fn java_body(m: &SmaliMethod) -> Vec<String> {
     if out.is_empty() {
         out.push("// no decodable body".into());
     }
+    structure_forward_ifs(out)
+}
+
+/// Turn `if (cond) goto L; body... L:` into a Java `if (!(cond)) { body }` block when the
+/// body has no labels or other gotos. Other control flow is left in the linear label form.
+fn structure_forward_ifs(lines: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let line = &lines[i];
+        let Some(rest) = line.strip_prefix("if (") else {
+            out.push(line.clone());
+            i += 1;
+            continue;
+        };
+        let Some((cond, target)) = rest.split_once(") goto ") else {
+            out.push(line.clone());
+            i += 1;
+            continue;
+        };
+        let target = target.trim_end_matches(';');
+        let Some(j) = (i + 1..lines.len()).find(|&j| lines[j] == format!("{target}:")) else {
+            out.push(line.clone());
+            i += 1;
+            continue;
+        };
+        if j == i + 1 {
+            out.push(line.clone());
+            i += 1;
+            continue;
+        }
+        let body = &lines[i + 1..j];
+        if body.iter().any(|l| l.starts_with("label_") || l.contains(" goto ") || l.starts_with("if (")) {
+            out.push(line.clone());
+            i += 1;
+            continue;
+        }
+        out.push(format!("if (!({cond})) {{"));
+        out.extend(body.iter().map(|l| format!("  {l}")));
+        out.push("}".into());
+        i = j;
+    }
     out
 }
 
@@ -629,6 +674,34 @@ mod tests {
     }
 
     #[test]
+    fn branch_offsets_without_comma() {
+        assert_eq!(branch_offset("v0, v2 +7"), Some(7));
+        assert_eq!(branch_offset("v0, +7"), Some(7));
+        assert_eq!(branch_offset("v0, -5"), Some(-5));
+        assert_eq!(branch_offset("+7"), Some(7));
+    }
+
+    #[test]
+    fn structures_simple_forward_if() {
+        let lines = vec![
+            "if (v0 == 0) goto label_0004;".into(),
+            "v1 = 1;".into(),
+            "label_0004:".into(),
+            "return;".into(),
+        ];
+        let out = structure_forward_ifs(lines).join("\n");
+        assert!(out.contains("if (!(v0 == 0)) {"), "{out}");
+        assert!(out.contains("  v1 = 1;"), "{out}");
+        assert!(out.contains("label_0004:"), "{out}");
+        let guarded = vec![
+            "if (v0 == 0) goto label_0004;".into(),
+            "goto label_0009;".into(),
+            "label_0004:".into(),
+        ];
+        assert!(structure_forward_ifs(guarded).iter().any(|l| l.starts_with("if (")));
+    }
+
+    #[test]
     fn method_xrefs() {
         let caller = SmaliMethod { class: "Lcom/example/Main;".into(), name: "run".into(), proto: "()V".into(), access: 0, registers: 2, ins: 1, outs: 1, code_size: 4, lines: vec!["0000: invoke-virtual {v0}, Lcom/example/Worker;->work()V".into()] };
         let out = xrefs(&[caller], 10).join("\n");
@@ -660,7 +733,7 @@ mod tests {
         let body = java_body(&m).join("\n");
         assert!(body.contains("new int[0x1]"), "{body}");
         assert!(body.contains("v0[0x2a] = 0x2a;"), "{body}");
-        assert!(body.contains("goto label_000c;"), "{body}");
+        assert!(body.contains("label_000c:") && body.contains("if ("), "{body}");
         assert!(body.contains("return;"), "{body}");
     }
 
