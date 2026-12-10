@@ -42,24 +42,29 @@ jobs:
 
   macos:
     runs-on: macos-latest
-    strategy:
-      matrix:
-        include:
-          - { target: aarch64-apple-darwin, arch: arm64 }
-          - { target: x86_64-apple-darwin, arch: x86_64 }
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with: { targets: "${{ matrix.target }}" }
-      - run: cargo build --release --target ${{ matrix.target }}
-      - name: Bundle .app
+        with: { targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
+      - uses: Swatinem/rust-cache@v2
+      - name: Build both architectures
         run: |
-          APP="Reverse Toolkit.app"
-          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          cp target/${{ matrix.target }}/release/reverse-toolkit "$APP/Contents/MacOS/"
-          mkdir icon.iconset && sips -z 256 256 assets/icon.png --out icon.iconset/icon_256x256.png
-          iconutil -c icns icon.iconset -o "$APP/Contents/Resources/icon.icns"
-          cat > "$APP/Contents/Info.plist" <<PLIST
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+      - name: Bundle .app, zip and dmg for both architectures
+        run: |
+          for spec in "aarch64-apple-darwin arm64" "x86_64-apple-darwin x86_64"; do
+            set -- $spec
+            target="$1"
+            arch="$2"
+            APP="Reverse Toolkit.app"
+            rm -rf "$APP" dmg icon.iconset
+            mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" icon.iconset
+            cp "target/$target/release/reverse-toolkit" "$APP/Contents/MacOS/"
+            sips -z 256 256 assets/icon.png --out icon.iconset/icon_256x256.png
+            iconutil -c icns icon.iconset -o "$APP/Contents/Resources/icon.icns"
+            cat > "$APP/Contents/Info.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <plist version="1.0"><dict>
             <key>CFBundleName</key><string>Reverse Toolkit</string>
@@ -71,18 +76,21 @@ jobs:
             <key>NSHighResolutionCapable</key><true/>
           </dict></plist>
           PLIST
-          codesign --force --deep -s - "$APP"
-          ditto -c -k --keepParent "$APP" reverse-toolkit-macos-${{ matrix.arch }}.zip
-          mkdir -p dmg
-          cp -R "$APP" dmg/
-          ln -s /Applications dmg/Applications
-          hdiutil create -volname "Reverse Toolkit" -srcfolder dmg -ov -format UDZO reverse-toolkit-macos-${{ matrix.arch }}.dmg
+            codesign --force --deep -s - "$APP"
+            ditto -c -k --keepParent "$APP" "reverse-toolkit-macos-$arch.zip"
+            mkdir -p dmg
+            cp -R "$APP" dmg/
+            ln -s /Applications dmg/Applications
+            hdiutil create -volname "Reverse Toolkit" -srcfolder dmg -ov -format UDZO "reverse-toolkit-macos-$arch.dmg"
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: "macos-${{ matrix.arch }}"
+          name: macos
           path: |
-            app/reverse-toolkit-macos-${{ matrix.arch }}.zip
-            app/reverse-toolkit-macos-${{ matrix.arch }}.dmg
+            app/reverse-toolkit-macos-arm64.zip
+            app/reverse-toolkit-macos-arm64.dmg
+            app/reverse-toolkit-macos-x86_64.zip
+            app/reverse-toolkit-macos-x86_64.dmg
 
   linux:
     runs-on: ubuntu-24.04 # PipeWire >= 0.3.53 for Clippy's native PipeWire audio (22.04 has 0.3.48)
@@ -106,6 +114,8 @@ jobs:
           chmod +x appimagetool-x86_64.AppImage
           ARCH=x86_64 ./appimagetool-x86_64.AppImage AppDir reverse-toolkit-linux-x86_64.AppImage
           tar czf reverse-toolkit-linux-x86_64.tar.gz -C target/release reverse-toolkit
+          mv reverse-toolkit-linux-x86_64.AppImage ../reverse-toolkit-linux-x86_64.AppImage
+          mv reverse-toolkit-linux-x86_64.tar.gz ../reverse-toolkit-linux-x86_64.tar.gz
       - name: Build deb and rpm
         working-directory: .
         run: |
@@ -118,8 +128,8 @@ jobs:
         with:
           name: linux
           path: |
-            app/reverse-toolkit-linux-x86_64.AppImage
-            app/reverse-toolkit-linux-x86_64.tar.gz
+            reverse-toolkit-linux-x86_64.AppImage
+            reverse-toolkit-linux-x86_64.tar.gz
             reverse-toolkit-linux-x86_64.deb
             reverse-toolkit-linux-x86_64.rpm
 
@@ -166,7 +176,7 @@ jobs:
             name: reverse-toolkit
             version: "$VERSION"
             origin: misc/reverse-toolkit
-            prefix: /usr/local
+            prefix: /
             comment: "Native reverse engineering and security toolkit"
             maintainer: "blsphmicwillow"
             www: "https://github.com/blsphmicwillow/reverse-toolkit"
