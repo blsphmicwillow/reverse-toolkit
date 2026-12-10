@@ -46,9 +46,12 @@ env RUSTUP_TOOLCHAIN=stable \
 
 ## Current state
 
-- Last known commits: `693f982` (engines and UI), `ac1a135` (username and subdomain recon),
-  plus the DEX/Smali batch after that.
-- Test suite: 174 passed, 0 failed before the DEX/Smali batch; targeted DEX/Smali sample passed.
+- Checkpoint commits: `f78defa` (live AWS), `2fbe4a8` (Java skeleton), `2e05940` (extended
+  filters), `a71f400` (NTFS runlists), `839d815` (exFAT/NTFS), `21665b2` (pcap TLS), `197dfa0`
+  (BlackArch/Kali), `693f982` and `ac1a135` (first engine/UI waves). `git log -1` is authoritative.
+- Test suite: full suite green at the first-pass checkpoint; every subsequent module has targeted
+  tests, including real ext4, exFAT synthetic, NTFS testfs1, DEX Smali/Java skeleton, SigV4 and
+  symbolic solver vectors.
 - 25 built-in engines, 148 catalog tools in 15 categories.
 
 ### Native engines already present
