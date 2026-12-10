@@ -1405,6 +1405,24 @@ impl Toolkit {
         }));
     }
 
+    fn start_cloud_azure(&mut self, cx: &mut Context<Self>) {
+        if self.cloud_busy {
+            return;
+        }
+        self.cloud_busy = true;
+        self.cloud_out = Some(vec!["Exchanging Azure client credentials...".into()]);
+        cx.notify();
+        self._cloud_job = Some(cx.spawn(async move |this, cx| {
+            let lines = cx.background_executor().spawn(async move { cloud::live_azure() }).await;
+            this.update(cx, |this, cx| {
+                this.cloud_busy = false;
+                this.cloud_out = Some(lines);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn start_crack(&mut self, cx: &mut Context<Self>) {
         let target = self.crack_input.trim().to_string();
         if target.is_empty() {
@@ -3424,7 +3442,7 @@ impl Toolkit {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().flex().flex_wrap().gap_2().child(self.back(cx)).child(button("run-cloud", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_cloud(cx)))).child(button("cloud-live", "Live AWS identity").on_click(cx.listener(|this, _, _, cx| this.start_cloud_live(cx)))))
+            .child(div().flex().flex_wrap().gap_2().child(self.back(cx)).child(button("run-cloud", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_cloud(cx)))).child(button("cloud-live", "Live AWS identity").on_click(cx.listener(|this, _, _, cx| this.start_cloud_live(cx)))).child(button("cloud-azure", "Live Azure subscriptions").on_click(cx.listener(|this, _, _, cx| this.start_cloud_azure(cx)))))
             .child(div().text_lg().child("Cloud posture (native, offline)"))
             .child(div().text_sm().text_color(rgb(th().muted)).child(
                 "Prowler / ScoutSuite / Trivy style local audit: AWS shared credentials, GCP ADC, Azure profiles, Kubernetes kubeconfigs and Docker auth, file-permission findings and a project scan for exposed key material. Secrets are never printed.",

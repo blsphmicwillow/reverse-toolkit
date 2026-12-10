@@ -260,6 +260,73 @@ pub fn live_aws() -> Vec<String> {
     lines
 }
 
+pub fn live_azure() -> Vec<String> {
+    let (tenant, client, secret) = match (std::env::var("AZURE_TENANT_ID"), std::env::var("AZURE_CLIENT_ID"), std::env::var("AZURE_CLIENT_SECRET")) {
+        (Ok(t), Ok(c), Ok(s)) if !t.is_empty() && !c.is_empty() && !s.is_empty() => (t, c, s),
+        _ => {
+            return vec![
+                "No Azure service-principal credentials found.".into(),
+                "Set AZURE_TENANT_ID, AZURE_CLIENT_ID and AZURE_CLIENT_SECRET.".into(),
+            ]
+        }
+    };
+    let body = format!(
+        "grant_type=client_credentials&client_id={}&client_secret={}&scope=https%3A%2F%2Fmanagement.azure.com%2F.default",
+        pe(&client),
+        pe(&secret)
+    );
+    let token_url = format!("https://login.microsoftonline.com/{}/oauth2/v2.0/token", pe(&tenant));
+    let agent = crate::net::Client::new(Some(Duration::from_secs(20)));
+    let mut lines = vec!["Azure live subscriptions (client credentials)".to_string()];
+    let token = agent.run(|a| a.post(&token_url).header("content-type", "application/x-www-form-urlencoded").send(body.as_str()));
+    let token = match token {
+        Ok(mut r) => {
+            let text = r.body_mut().with_config().limit(1 << 20).read_to_string().unwrap_or_default();
+            match serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["access_token"].as_str().map(str::to_string)) {
+                Some(t) => t,
+                None => {
+                    lines.push("Token response did not contain access_token.".into());
+                    return lines;
+                }
+            }
+        }
+        Err(e) => {
+            lines.push(format!("Token request failed: {e}"));
+            return lines;
+        }
+    };
+    let resp = agent.run(|a| a.get("https://management.azure.com/subscriptions?api-version=2020-01-01").header("authorization", &format!("Bearer {token}")).call());
+    match resp {
+        Ok(mut r) => {
+            let text = r.body_mut().with_config().limit(4 << 20).read_to_string().unwrap_or_default();
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                let subs = v["value"].as_array().cloned().unwrap_or_default();
+                lines.push(format!("Subscriptions {}", subs.len()));
+                for s in subs.iter().take(100) {
+                    lines.push(format!("  {:<38} {}  {}", s["subscriptionId"].as_str().unwrap_or("-"), s["displayName"].as_str().unwrap_or("-"), s["state"].as_str().unwrap_or("-")));
+                }
+            } else {
+                lines.push("Subscription response was not JSON.".into());
+            }
+        }
+        Err(e) => lines.push(format!("Subscription request failed: {e}")),
+    }
+    lines.push(String::new());
+    lines.push("Read-only: token exchange and subscription listing. Secrets and tokens are never printed.".into());
+    lines
+}
+
+fn pe(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 fn aws_credentials() -> Option<(String, String, Option<String>)> {
     if let (Ok(k), Ok(s)) = (std::env::var("AWS_ACCESS_KEY_ID"), std::env::var("AWS_SECRET_ACCESS_KEY")) {
         if !k.is_empty() && !s.is_empty() {
@@ -425,6 +492,11 @@ mod tests {
         let k = signing_key("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "20150830", "us-east-1", "iam");
         let hex: String = k.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(hex, "c4afb1cc5771d871763a393e44b703571b55cc28424d1a5e86da6ed3c154a4b9");
+    }
+
+    #[test]
+    fn form_encoding() {
+        assert_eq!(pe("a b+c"), "a%20b%2Bc");
     }
 
     #[test]
