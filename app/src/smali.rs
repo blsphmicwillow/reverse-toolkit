@@ -246,9 +246,6 @@ fn java_body(m: &SmaliMethod) -> Vec<String> {
             }
         }
     }
-    if out.is_empty() {
-        // The target pass above only fills the label set.
-    }
     let label = |pc: usize| format!("label_{pc:04x}");
     for line in &m.lines {
         let Some((pc_s, text)) = line.split_once(':') else { continue };
@@ -296,6 +293,11 @@ fn java_body(m: &SmaliMethod) -> Vec<String> {
                 if let Some(dst) = rest.split(',').next() {
                     let dst = dst.trim();
                     let e = pending.take().unwrap_or_else(|| format!("result_of_{}", op.replace('-', "_")));
+                    if let Some(last) = out.last() {
+                        if last.trim() == format!("{e};") {
+                            out.pop();
+                        }
+                    }
                     regs.insert(dst.to_string(), e.clone());
                     statement = format!("{dst} = {e};");
                 }

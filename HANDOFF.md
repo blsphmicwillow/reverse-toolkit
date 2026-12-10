@@ -46,13 +46,13 @@ env RUSTUP_TOOLCHAIN=stable \
 
 ## Current state
 
-- Checkpoint commits: `f78defa` (live AWS), `2fbe4a8` (Java skeleton), `2e05940` (extended
-  filters), `a71f400` (NTFS runlists), `839d815` (exFAT/NTFS), `21665b2` (pcap TLS), `197dfa0`
-  (BlackArch/Kali), `693f982` and `ac1a135` (first engine/UI waves). `git log -1` is authoritative.
-- Test suite: full suite green at the first-pass checkpoint; every subsequent module has targeted
-  tests, including real ext4, exFAT synthetic, NTFS testfs1, DEX Smali/Java skeleton, SigV4 and
-  symbolic solver vectors.
-- 25 built-in engines, 148 catalog tools in 15 categories.
+- Checkpoint commits: `2caab41` (memory symbols), `c9928d0` (registry), `ba35f18` (debugger),
+  `9da23a5` (Java bodies), `13d8d29` (symbolic executor), `b0f1191` (KDFs), `411482f` (cloud
+  posture), `06c3c4d` (disk recovery). `git log -1` is authoritative.
+- Test suite: 256 passed, 25 ignored, full suite green. Includes real ext4, synthetic exFAT,
+  NTFS testfs1, DEX Smali/Java bodies, a synthetic registry hive, SigV4, PBKDF2/scrypt, symbolic
+  solver and executor vectors.
+- 33 engine families, 148 catalog tools in 15 categories.
 
 ### Native engines already present
 
@@ -100,8 +100,9 @@ env RUSTUP_TOOLCHAIN=stable \
 - Plists and iOS backups: XML/binary plists, key rendering, Manifest.db inventory,
   Manifest.plist/Status.plist encryption, passcode and keybag metadata, and expanded MVT-style
   indicators (`app/src/plistscan.rs`).
-- Web security checks: headers, cookies, CORS, methods and sensitive paths with soft-404
-  avoidance (`app/src/webcheck.rs`).
+- Web security checks: headers, cookie/token hygiene, HSTS, CORS, methods, sensitive paths with
+  soft-404 avoidance, and GET-only Nuclei-style YAML templates with status/word/regex/size
+  matchers (`app/src/webcheck.rs`).
 - Sigma: YAML rule loader, field modifiers (including CIDR), boolean conditions, logsource
   service/category filters, and count/sum/avg/min/max aggregations over timeframes
   (`app/src/sigma.rs`).
@@ -148,7 +149,7 @@ push, update this file.
    minimization. Edge coverage still needs an instrumented target.
 6. DONE: plist rendering, Manifest.db inventory, backup encryption/passcode/keybag metadata
    and expanded MVT indicators.
-7. DONE: low-impact web checks. Next add Nuclei-style template loading and TLS token checks.
+7. DONE: low-impact web checks, TLS/token hygiene and Nuclei-style YAML template loading.
 8. DONE: Sigma rule parser, EVTX matcher, logsource filters and aggregation/timeframe windows.
 9. DONE: AES-GCM, ChaCha20-Poly1305, HMAC, PBKDF2, scrypt, Argon2id, RSA sign/verify, X25519
    and Ed25519. Certificate CSR generation remains a follow-up.

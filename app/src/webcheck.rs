@@ -2,6 +2,8 @@
 //! low-impact sensitive-path probe with soft-404 avoidance. The safe, read-only part of ZAP /
 //! Nuclei; no exploitation and no brute force.
 
+use serde_yaml::Value;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 struct Resp {
@@ -34,10 +36,14 @@ fn get(agent: &crate::net::Client, url: &str, extra: &[(&str, &str)]) -> Result<
     }
 }
 
-pub fn scan(target: &str) -> Vec<String> {
-    let target = target.trim().trim_end_matches('/');
+pub fn scan(spec: &str) -> Vec<String> {
+    let (target, tpl_path) = match spec.split_once('|') {
+        Some((t, p)) => (t.trim(), Some(p.trim().to_string())),
+        None => (spec.trim(), None),
+    };
+    let target = target.trim_end_matches('/');
     if target.is_empty() {
-        return vec!["Enter a URL or host first.".into()];
+        return vec!["Enter a URL or host first, optionally: url | templates.yaml".into()];
     }
     let base = if target.starts_with("http://") || target.starts_with("https://") {
         target.to_string()
@@ -125,6 +131,13 @@ pub fn scan(target: &str) -> Vec<String> {
         lines.push("  (none of the checked paths answered with distinct content)".into());
     }
 
+    if let Some(tp) = tpl_path {
+        lines.push(String::new());
+        let (tlines, tfindings) = template_scan(&agent, &base, Path::new(&tp));
+        lines.extend(tlines);
+        findings.extend(tfindings);
+    }
+
     lines.push(String::new());
     findings.sort_by_key(|(s, _, _)| match s.as_str() { "HIGH" => 0, "MED" => 1, "LOW" => 2, _ => 3 });
     lines.push(format!("Findings ({})", findings.len()));
@@ -150,8 +163,20 @@ fn header<'a>(headers: &'a [(String, String)], key: &str) -> Option<&'a str> {
 
 fn header_findings(base: &str, headers: &[(String, String)], out: &mut Vec<(String, String, String)>) {
     let https = base.starts_with("https://");
-    if https && header(headers, "strict-transport-security").is_none() {
-        out.push(("MED".into(), "headers".into(), "missing Strict-Transport-Security".into()));
+    if https {
+        match header(headers, "strict-transport-security") {
+            None => out.push(("MED".into(), "headers".into(), "missing Strict-Transport-Security".into())),
+            Some(h) => {
+                let low = h.to_ascii_lowercase();
+                let max_age = low.split("max-age=").nth(1).and_then(|x| x.split([';', ' ']).next()).and_then(|x| x.trim().parse::<u64>().ok()).unwrap_or(0);
+                if max_age < 15_552_000 {
+                    out.push(("LOW".into(), "tls".into(), format!("HSTS max-age {max_age} is below six months")));
+                }
+                if !low.contains("includesubdomains") {
+                    out.push(("LOW".into(), "tls".into(), "HSTS does not includeSubDomains".into()));
+                }
+            }
+        }
     }
     if header(headers, "content-security-policy").is_none() {
         out.push(("MED".into(), "headers".into(), "missing Content-Security-Policy".into()));
@@ -189,7 +214,173 @@ fn cookie_findings(headers: &[(String, String)], out: &mut Vec<(String, String, 
         if !low.contains("samesite") {
             out.push(("LOW".into(), "cookie".into(), format!("{name}: no SameSite")));
         }
+        if low.contains("samesite=none") && !low.contains("secure") {
+            out.push(("HIGH".into(), "cookie".into(), format!("{name}: SameSite=None without Secure")));
+        }
+        let sensitive_name = ["session", "auth", "token", "sid", "jwt"].iter().any(|k| name.to_ascii_lowercase().contains(k));
+        if sensitive_name && (!low.contains("secure") || !low.contains("httponly")) {
+            out.push(("MED".into(), "cookie".into(), format!("{name}: session/token cookie lacks Secure+HttpOnly")));
+        }
+        if name.starts_with("__Host-") && (!low.contains("secure") || !low.contains("path=/") || low.contains("domain=")) {
+            out.push(("MED".into(), "cookie".into(), format!("{name}: __Host- prefix contract violated")));
+        }
     }
+}
+
+fn template_files(path: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if path.is_file() {
+        out.push(path.to_path_buf());
+        return out;
+    }
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        if depth > 4 || out.len() > 500 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, depth + 1, out);
+            } else if p.extension().map(|x| x.to_string_lossy().eq_ignore_ascii_case("yaml") || x.to_string_lossy().eq_ignore_ascii_case("yml")).unwrap_or(false) {
+                out.push(p);
+            }
+        }
+    }
+    walk(path, 0, &mut out);
+    out
+}
+
+fn values(v: &Value) -> Vec<String> {
+    match v {
+        Value::Sequence(s) => s.iter().filter_map(|x| match x {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            Value::Bool(b) => Some(b.to_string()),
+            _ => None,
+        }).collect(),
+        Value::String(s) => vec![s.clone()],
+        Value::Number(n) => vec![n.to_string()],
+        _ => Vec::new(),
+    }
+}
+
+fn matcher_pass(m: &Value, r: &Resp) -> bool {
+    let kind = m.get("type").and_then(|x| x.as_str()).unwrap_or("");
+    let part = m.get("part").and_then(|x| x.as_str()).unwrap_or("body").to_ascii_lowercase();
+    let text = if part == "header" || part == "headers" {
+        r.headers.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("\n")
+    } else {
+        r.body.clone()
+    };
+    let negative = m.get("negative").and_then(|x| x.as_bool()).unwrap_or(false);
+    let ok = match kind {
+        "status" => {
+            let codes = values(m.get("status").unwrap_or(&Value::Null));
+            codes.iter().any(|c| c.parse::<u16>().ok() == Some(r.status))
+        }
+        "size" => {
+            let sizes = values(m.get("size").unwrap_or(&Value::Null));
+            sizes.iter().any(|c| c.parse::<usize>().ok() == Some(r.body.len()))
+        }
+        "word" => {
+            let words = m.get("words").map(values).unwrap_or_default();
+            let all = m.get("condition").and_then(|x| x.as_str()).unwrap_or("or").eq_ignore_ascii_case("and");
+            if words.is_empty() {
+                false
+            } else if all {
+                words.iter().all(|w| text.contains(w))
+            } else {
+                words.iter().any(|w| text.contains(w))
+            }
+        }
+        "regex" => {
+            let pats = m.get("regex").map(values).unwrap_or_default();
+            let all = m.get("condition").and_then(|x| x.as_str()).unwrap_or("or").eq_ignore_ascii_case("and");
+            let check = |p: &String| regex::Regex::new(p).map(|re| re.is_match(&text)).unwrap_or(false);
+            if pats.is_empty() {
+                false
+            } else if all {
+                pats.iter().all(check)
+            } else {
+                pats.iter().any(check)
+            }
+        }
+        _ => false,
+    };
+    if negative { !ok } else { ok }
+}
+
+fn supported_matchers(req: &Value) -> bool {
+    req.get("matchers").and_then(|x| x.as_sequence()).map(|ms| {
+        !ms.is_empty() && ms.iter().all(|m| matches!(m.get("type").and_then(|x| x.as_str()).unwrap_or(""), "status" | "word" | "regex" | "size"))
+    }).unwrap_or(false)
+}
+
+fn template_scan(agent: &crate::net::Client, base: &str, path: &Path) -> (Vec<String>, Vec<(String, String, String)>) {
+    let mut lines = Vec::new();
+    let mut findings = Vec::new();
+    let files = template_files(path);
+    if files.is_empty() {
+        lines.push(format!("Templates    {} (no YAML files found)", path.display()));
+        return (lines, findings);
+    }
+    let mut loaded = 0usize;
+    let mut skipped = 0usize;
+    let mut requests = 0usize;
+    for f in files.iter().take(300) {
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        let Ok(t) = serde_yaml::from_str::<Value>(&text) else {
+            skipped += 1;
+            continue;
+        };
+        let id = t.get("id").and_then(|x| x.as_str()).unwrap_or("template");
+        let name = t.get("info").and_then(|i| i.get("name")).and_then(|x| x.as_str()).unwrap_or(id);
+        let severity = t.get("info").and_then(|i| i.get("severity")).and_then(|x| x.as_str()).unwrap_or("info").to_ascii_uppercase();
+        let reqs = t.get("http").or_else(|| t.get("requests")).and_then(|x| x.as_sequence()).cloned().unwrap_or_default();
+        if reqs.is_empty() {
+            skipped += 1;
+            continue;
+        }
+        loaded += 1;
+        for req in reqs.iter().take(10) {
+            if !supported_matchers(req) {
+                skipped += 1;
+                continue;
+            }
+            let method = req.get("method").and_then(|x| x.as_str()).unwrap_or("GET").to_ascii_uppercase();
+            if method != "GET" {
+                skipped += 1;
+                continue;
+            }
+            let paths = req.get("path").map(values).unwrap_or_default();
+            let headers: Vec<(String, String)> = req.get("headers").and_then(|x| x.as_mapping()).map(|m| {
+                m.iter().filter_map(|(k, v)| Some((k.as_str()?.to_string(), v.as_str()?.to_string()))).collect()
+            }).unwrap_or_default();
+            for p in paths.iter().take(10) {
+                if requests >= 300 {
+                    break;
+                }
+                requests += 1;
+                let url = p.replace("{{BaseURL}}", base).replace("{{Hostname}}", base.trim_start_matches("https://").trim_start_matches("http://"));
+                let url = if url.starts_with("http://") || url.starts_with("https://") { url } else { format!("{base}/{}", url.trim_start_matches('/')) };
+                let extra: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                if let Ok(r) = get(agent, &url, &extra) {
+                    let ms = req.get("matchers").and_then(|x| x.as_sequence()).cloned().unwrap_or_default();
+                    let hit = !ms.is_empty() && ms.iter().all(|m| matcher_pass(m, &r));
+                    if hit {
+                        lines.push(format!("  {severity:<5} {name}  [{id}]  {}", url.replace(base, "")));
+                        findings.push((severity.clone(), format!("template {id}"), format!("{name}  {}", url)));
+                    }
+                }
+            }
+        }
+    }
+    lines.insert(0, format!("Templates    {} loaded, {skipped} skipped, {requests} requests from {}", loaded, path.display()));
+    if requests == 0 {
+        lines.push("  (no supported GET templates to run)".into());
+    }
+    (lines, findings)
 }
 
 fn looks_like_404(body: &str) -> bool {
@@ -213,9 +404,45 @@ mod tests {
     }
 
     #[test]
+    fn nuclei_style_matchers() {
+        let r = Resp { status: 200, headers: vec![("content-type".into(), "text/html".into())], body: "ref: refs/heads/main".into() };
+        let yaml = r#"
+- type: status
+  status: [200]
+- type: word
+  words: ["ref: refs/", "refs/heads"]
+  condition: and
+- type: regex
+  regex: ["refs/(heads|tags)/"]
+"#;
+        let ms: Value = serde_yaml::from_str(yaml).unwrap();
+        let list = ms.as_sequence().unwrap();
+        assert!(list.iter().all(|m| matcher_pass(m, &r)));
+        let miss = r#"
+- type: word
+  words: ["not present"]
+"#;
+        let m: Value = serde_yaml::from_str(miss).unwrap();
+        assert!(!matcher_pass(m.as_sequence().unwrap().first().unwrap(), &r));
+    }
+
+    #[test]
+    fn session_cookie_rules() {
+        let headers = vec![
+            ("set-cookie".to_string(), "session=abc; SameSite=None".to_string()),
+            ("set-cookie".to_string(), "__Host-token=abc; Secure; Path=/; Domain=example.com".to_string()),
+        ];
+        let mut out = Vec::new();
+        cookie_findings(&headers, &mut out);
+        let text = out.iter().map(|(_, _, d)| d.clone()).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("SameSite=None without Secure"), "{text}");
+        assert!(text.contains("__Host- prefix contract violated"), "{text}");
+    }
+
+    #[test]
     fn good_headers_pass() {
         let headers = vec![
-            ("strict-transport-security".into(), "max-age=31536000".into()),
+            ("strict-transport-security".into(), "max-age=31536000; includeSubDomains".into()),
             ("content-security-policy".into(), "default-src 'self'; frame-ancestors 'none'".into()),
             ("x-content-type-options".into(), "nosniff".into()),
             ("referrer-policy".into(), "no-referrer".into()),
