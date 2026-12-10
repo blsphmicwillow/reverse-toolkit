@@ -103,7 +103,8 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "Web content discovery", desc: "Probe common paths and rank responses by status and size.", group: "Network", key: "web" },
     Builtin { name: "Web fingerprint / WAF", desc: "Headers, cookies, framework, server and WAF signatures.", group: "Network", key: "fp" },
     Builtin { name: "TLS / certificate scan", desc: "Handshake, certificate chain, ciphers and protocol details.", group: "Network", key: "tls" },
-    Builtin { name: "Recon (live)", desc: "DNS-over-HTTPS A/AAAA/MX/NS/TXT, reverse DNS and HTTP banner.", group: "Network", key: "recon" },
+    Builtin { name: "Recon (live)", desc: "DNS-over-HTTPS A/AAAA/MX/NS/TXT, reverse DNS, subdomains and HTTP banner.", group: "Network", key: "recon" },
+    Builtin { name: "Username search", desc: "Sherlock / Maigret style username enumeration across 30 public sites, with blocked-vs-absent reporting.", group: "OSINT and live data", key: "username" },
     Builtin { name: "Threat intel (live)", desc: "CVE and IP reputation from keyless public feeds.", group: "Network", key: "ti" },
     Builtin { name: "Flights nearby (live)", desc: "Live ADS-B aircraft with a radar scope and world map.", group: "OSINT and live data", key: "flights" },
     Builtin { name: "SBOM / dependency audit", desc: "Build a CycloneDX SBOM from Cargo, npm, pip, Go, Maven, NuGet and OS package manifests, with offline advisory hints.", group: "Supply chain", key: "sbom" },
@@ -339,6 +340,7 @@ struct Toolkit {
     crack_algo: crack::Algo,
     crack_out: Option<String>,
     recon_input: String,
+    recon_username: bool,
     recon_out: Option<Vec<String>>,
     recon_busy: bool,
     _recon_job: Option<Task<()>>,
@@ -531,6 +533,7 @@ impl Toolkit {
             crack_algo: crack::Algo::Md5,
             crack_out: None,
             recon_input: String::new(),
+            recon_username: false,
             recon_out: None,
             recon_busy: false,
             _recon_job: None,
@@ -683,7 +686,14 @@ impl Toolkit {
             "crack" => self.go(View::Crack, cx),
             "crypto" => self.go(View::Crypto, cx),
             "exploit" => self.go(View::Exploit, cx),
-            "recon" => self.go(View::Recon, cx),
+            "recon" => {
+                self.recon_username = false;
+                self.go(View::Recon, cx)
+            }
+            "username" => {
+                self.recon_username = true;
+                self.go(View::Recon, cx)
+            }
             "scan" => self.go(View::PortScan, cx),
             "web" => self.go(View::WebDisco, cx),
             "fp" => self.go(View::Fingerprint, cx),
@@ -869,10 +879,11 @@ impl Toolkit {
             return cx.notify();
         }
         self.recon_busy = true;
+        let username = self.recon_username;
         self.recon_out = Some(vec![format!("Looking up {target} over the network...")]);
         cx.notify();
         self._recon_job = Some(cx.spawn(async move |this, cx| {
-            let res = cx.background_executor().spawn(async move { recon::lookup(&target) }).await;
+            let res = cx.background_executor().spawn(async move { if username { recon::username(&target) } else { recon::lookup(&target) } }).await;
             this.update(cx, |this, cx| {
                 this.recon_busy = false;
                 this.recon_out = Some(res.lines);
@@ -2425,6 +2436,7 @@ impl Toolkit {
 
     fn render_recon(&self, cx: &mut Context<Self>) -> AnyElement {
         let run_label = if self.recon_busy { "Looking up..." } else { "Look up (Enter)" };
+        let host_mode = !self.recon_username;
         div()
             .id("recon")
             .flex_1()
@@ -2433,16 +2445,41 @@ impl Toolkit {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().flex().gap_2().child(self.back(cx)).child(button("run-recon", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_recon(cx)))))
-            .child(div().text_lg().child("Live recon (native)"))
-            .child(div().text_sm().text_color(rgb(th().muted)).child("Real network lookups for the OSINT/recon tools: DNS-over-HTTPS (A/AAAA/MX/NS/TXT or reverse PTR) via Cloudflare, plus an HTTP(S) banner probe. No API key."))
-            .child(heading("Domain or IP - type or Ctrl+V, then Enter"))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(self.back(cx))
+                    .child(button("recon-host", "Host / IP").when(host_mode, |d| d.bg(rgb(th().good_bg))).on_click(cx.listener(|this, _, _, cx| {
+                        this.recon_username = false;
+                        this.recon_out = None;
+                        cx.notify();
+                    })))
+                    .child(button("recon-user", "Username").when(!host_mode, |d| d.bg(rgb(th().good_bg))).on_click(cx.listener(|this, _, _, cx| {
+                        this.recon_username = true;
+                        this.recon_out = None;
+                        cx.notify();
+                    })))
+                    .child(button("run-recon", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_recon(cx)))),
+            )
+            .child(div().text_lg().child(if host_mode { "Live recon (native)" } else { "Username enumeration (native)" }))
+            .child(div().text_sm().text_color(rgb(th().muted)).child(if host_mode {
+                "Real network lookups for the OSINT/recon tools: DNS-over-HTTPS (A/AAAA/MX/NS/TXT or reverse PTR) via Cloudflare, certificate-transparency subdomains from crt.sh, a common-name DoH fallback, and an HTTP(S) banner probe. No API key."
+            } else {
+                "Sherlock / Maigret style enumeration: checks 30 public sites in parallel and reports FOUND, not found, blocked or error. Blocked sites are not treated as absent."
+            }))
+            .child(heading(if host_mode { "Domain or IP - type or Ctrl+V, then Enter" } else { "Username - type or Ctrl+V, then Enter" }))
             .child(mono_block(vec![format!("{}|", self.recon_input)]))
             .when_some(self.recon_out.clone(), |d, o| {
                 let body = o.join("\n");
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("recon-clip", "Recon", body, cx))).child(mono_block(o))
             })
-            .child(div().text_xs().text_color(rgb(th().dim)).child("Queries leave this machine: the target you enter is sent to Cloudflare DNS and contacted directly. Authorized targets only."))
+            .child(div().text_xs().text_color(rgb(th().dim)).child(if host_mode {
+                "Queries leave this machine: the target you enter is sent to Cloudflare DNS, crt.sh and contacted directly. Authorized targets only."
+            } else {
+                "Queries leave this machine: the username is sent to each public site. Use only names you are authorized to investigate."
+            }))
             .into_any_element()
     }
 
