@@ -17,6 +17,7 @@ pub struct Capture {
     pub http: Vec<String>,   // HTTP request/response detail and stream previews
     pub icmp: Vec<String>,   // ICMP / ICMPv6 and ARP events
     pub arp: Vec<String>,    // ARP observations and spoof alerts
+    pub tls: Vec<String>,    // certificates extracted from ServerHello/Certificate records
     pub total: usize,
 }
 
@@ -157,6 +158,7 @@ struct Inspect {
     icmp: Option<String>,
     arp: Option<(String, String, String)>, // sender IP, sender MAC, target IP
     tcp: Option<(String, Vec<u8>)>,
+    tls: Option<(String, Vec<u8>)>,
 }
 
 fn l3(link: u32, f: &[u8]) -> Option<(u16, &[u8])> {
@@ -169,7 +171,7 @@ fn l3(link: u32, f: &[u8]) -> Option<(u16, &[u8])> {
 }
 
 fn inspect(link: u32, f: &[u8]) -> Inspect {
-    let mut out = Inspect { alert: None, http: None, icmp: None, arp: None, tcp: None };
+    let mut out = Inspect { alert: None, http: None, icmp: None, arp: None, tcp: None, tls: None };
     let Some((ethertype, ip)) = l3(link, f) else { return out };
     if ethertype == 0x0806 && ip.len() >= 28 {
         let op = u16::from_be_bytes([ip[6], ip[7]]);
@@ -215,6 +217,9 @@ fn inspect(link: u32, f: &[u8]) -> Inspect {
             };
             if !payload.is_empty() {
                 out.tcp = Some((key, payload.to_vec()));
+                if payload.first() == Some(&0x16) && payload.get(1) == Some(&0x03) {
+                    out.tls = Some((format!("{src}:{sp}->{dst}:{dp}"), payload.to_vec()));
+                }
                 out.http = http_detail(payload);
                 out.alert = ids(payload, &src, &dst, dp);
             }
@@ -298,6 +303,61 @@ fn ids(payload: &[u8], src: &str, dst: &str, dport: u16) -> Option<String> {
         (".git/config", "Git config probe"),
     ];
     rules.iter().find(|(pat, _)| l.contains(pat)).map(|(pat, why)| format!("Suricata  {why} ({pat})  {src} -> {dst}:{dport}"))
+}
+
+fn tls_certificates(data: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut p = 0usize;
+    while p + 5 <= data.len() && out.len() < 20 {
+        if data[p] != 0x16 || data[p + 1] != 0x03 {
+            p += 1;
+            continue;
+        }
+        let len = be16(data, p + 3).unwrap_or(0) as usize;
+        let body = data.get(p + 5..p + 5 + len).unwrap_or(&[]);
+        let mut q = 0usize;
+        while q + 4 <= body.len() && out.len() < 20 {
+            let ty = body[q];
+            let hlen = ((body[q + 1] as usize) << 16) | ((body[q + 2] as usize) << 8) | body[q + 3] as usize;
+            let msg = body.get(q + 4..q + 4 + hlen).unwrap_or(&[]);
+            if ty == 0x0b && msg.len() >= 6 {
+                let mut r = 3usize;
+                while r + 3 <= msg.len() && out.len() < 20 {
+                    let clen = ((msg[r] as usize) << 16) | ((msg[r + 1] as usize) << 8) | msg[r + 2] as usize;
+                    if let Some(cert) = msg.get(r + 3..r + 3 + clen) {
+                        if !cert.is_empty() {
+                            out.push(cert.to_vec());
+                        }
+                    }
+                    r += 3 + clen;
+                }
+            }
+            q += 4 + hlen;
+        }
+        p += 5 + len;
+    }
+    out
+}
+
+fn tls_summary(der: &[u8]) -> String {
+    match crate::tlsinspect::parse_cert(der) {
+        Some(c) => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|x| x.as_secs() as i64).unwrap_or(0);
+            let status = if now < c.not_before.0 { "not yet valid" } else if now > c.not_after.0 { "EXPIRED" } else { "valid" };
+            let mut s = format!("TLS cert  {}", c.subject.trim());
+            if c.subject != c.issuer {
+                s.push_str(&format!("  issuer {}", c.issuer.trim()));
+            } else {
+                s.push_str("  self-signed");
+            }
+            s.push_str(&format!("  {}  {} bits  {}", c.not_after.1, c.key_bits, status));
+            if !c.sans.is_empty() {
+                s.push_str(&format!("  SAN {}", c.sans.iter().take(8).cloned().collect::<Vec<_>>().join(", ")));
+            }
+            s
+        }
+        None => format!("TLS cert  {} bytes (DER did not parse as X.509)", der.len()),
+    }
 }
 
 struct Rdr<'a> {
@@ -468,6 +528,9 @@ pub fn parse(data: &[u8], max_packets: usize) -> Result<Capture, String> {
     let mut arp = Vec::new();
     let mut arp_map: HashMap<String, String> = HashMap::new();
     let mut streams: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut tls_streams: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut tls: Vec<String> = Vec::new();
+    let mut seen_tls: HashSet<String> = HashSet::new();
     for (i, (lt, f)) in frames.iter().enumerate() {
         let (summary, key, event) = decode(*lt, f);
         if let Some(k) = key {
@@ -517,6 +580,13 @@ pub fn parse(data: &[u8], max_packets: usize) -> Result<Capture, String> {
                 e.truncate(1 << 20);
             }
         }
+        if let Some((key, payload)) = ins.tls {
+            let e = tls_streams.entry(key).or_default();
+            e.extend_from_slice(&payload);
+            if e.len() > (1 << 20) {
+                e.truncate(1 << 20);
+            }
+        }
         if packets.len() < max_packets {
             packets.push(Packet { no: i + 1, summary });
         }
@@ -535,10 +605,18 @@ pub fn parse(data: &[u8], max_packets: usize) -> Result<Capture, String> {
         }
     }
     http.extend(http_streams);
+    for data in tls_streams.values() {
+        for der in tls_certificates(data) {
+            let line = tls_summary(&der);
+            if tls.len() < 80 && seen_tls.insert(line.clone()) {
+                tls.push(line);
+            }
+        }
+    }
     let mut convs: Vec<(String, (usize, usize))> = convs.into_iter().collect();
     convs.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
     let convs = convs.into_iter().take(200).map(|(k, (n, bytes))| format!("{k}   {n} pkts  {bytes} B")).collect();
-    Ok(Capture { link: link_name(link), packets, convs, app, alerts, http, icmp, arp, total: frames.len() })
+    Ok(Capture { link: link_name(link), packets, convs, app, alerts, http, icmp, arp, tls, total: frames.len() })
 }
 
 #[cfg(test)]
@@ -716,6 +794,27 @@ mod tests {
         assert!(i.tcp.is_some());
         assert!(i.http.unwrap().contains("example.test"));
         assert!(i.alert.unwrap().contains("scanner"));
+    }
+
+    #[test]
+    fn tls_certificate_record() {
+        let cert = [1u8, 2, 3, 4, 5];
+        let mut msg = vec![0, 0, 0];
+        msg.extend([0, 0, cert.len() as u8]);
+        msg.extend(cert);
+        let list_len = msg.len() - 3;
+        msg[0] = (list_len >> 16) as u8;
+        msg[1] = (list_len >> 8) as u8;
+        msg[2] = list_len as u8;
+        let mut hs = vec![0x0b];
+        let hlen = msg.len();
+        hs.extend([(hlen >> 16) as u8, (hlen >> 8) as u8, hlen as u8]);
+        hs.extend(msg);
+        let mut rec = vec![0x16, 0x03, 0x03];
+        rec.extend((hs.len() as u16).to_be_bytes());
+        rec.extend(hs);
+        let certs = tls_certificates(&rec);
+        assert_eq!(certs, vec![cert.to_vec()]);
     }
 
     #[test]

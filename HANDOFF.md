@@ -93,7 +93,8 @@ env RUSTUP_TOOLCHAIN=stable \
   comparisons and boolean conditions over the pure-Rust varisat SAT backend
   (`app/src/symbolic.rs`). This is the constraint core; a binary symbolic executor is next.
 - Pcap depth: TCP payloads and stream previews, HTTP detail, ICMP/DHCP/ARP and a small
-  Suricata-style alert set (`app/src/pcap.rs`).
+  Suricata-style alert set and TLS certificate extraction from handshake streams
+  (`app/src/pcap.rs`).
 - Nmap-style service detection: SSH/HTTP/SMTP/FTP/MySQL/Redis/VNC/Memcached version parser plus
   active EHLO/PING/version probes (`app/src/portscan.rs`).
 - Payload encoders: XOR, base64, C/Python/PowerShell delivery formats on the exploit kit

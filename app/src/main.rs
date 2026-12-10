@@ -2386,6 +2386,8 @@ impl Toolkit {
                     .child(mono_block(if cap.alerts.is_empty() { vec!["(no payload rule matched)".into()] } else { capped(&cap.alerts) }))
                     .child(heading(format!("HTTP detail and streams ({})", cap.http.len())))
                     .child(mono_block(if cap.http.is_empty() { vec!["(no HTTP request, response or stream preview)".into()] } else { capped(&cap.http) }))
+                    .child(heading(format!("TLS certificates ({})", cap.tls.len())))
+                    .child(mono_block(if cap.tls.is_empty() { vec!["(no TLS Certificate handshake found)".into()] } else { capped(&cap.tls) }))
                     .child(heading(format!("ICMP / DHCP / ARP ({})", cap.icmp.len())))
                     .child(mono_block(if cap.icmp.is_empty() { vec!["(none)".into()] } else { capped(&cap.icmp) }))
                     .when(!cap.arp.is_empty(), |d| d.child(heading(format!("ARP observations ({})", cap.arp.len()))).child(mono_block(capped(&cap.arp))))
