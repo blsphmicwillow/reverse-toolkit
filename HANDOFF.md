@@ -141,14 +141,18 @@ bounded: ext has no deleted-file carving yet, NTFS/exFAT are detect-only, the sy
 no binary lifter yet, cloud is offline-only, and the DEX UI is a Smali text pass. Extend these
 while doing the BlackArch/Kali wave.
 
-## After the original list
+## BlackArch and Kali wave
 
-- Ingest `https://www.blackarch.org/tools.html` and
-  `https://www.kali.org/tools/all-tools/` into a separate catalog wave.
-- Map every tool to a native engine family; add engines for families that do not exist.
-- The catalog will have thousands of rows, so switch the catalog list to virtualized rendering
-  before ingesting. Keep search and category counts.
-- Do not claim a tool is covered unless its engine does the work.
+- Generated `app/catalog-blackarch.txt` (2,863 tools) and `app/catalog-kali.txt` (358 packages)
+  from the live indexes. The parser is `catalog::parse_extended`.
+- Sidebar `EXTENDED` entries open a paged view (80 rows per page) with search, category labels and
+  family-level engine mapping. Base catalog tests remain at 148 tools.
+- Mapping is category/name heuristics (`catalog::engine_for_ext`), not a byte-for-byte port of
+  every upstream tool. The UI says "mapped: <family>" and "reference" rather than claiming
+  full parity.
+- Next in this wave: refine the Kali name map, add per-tool capability notes, and replace the
+  remaining reference rows with engine families as they are implemented.
+- Never commit the raw downloaded HTML; the two generated catalog files are the source of truth.
 
 ## House rules
 

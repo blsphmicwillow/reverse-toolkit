@@ -139,6 +139,12 @@ const BUILTINS: &[Builtin] = &[
 
 const BUILTIN_GROUPS: &[&str] = &["Analysis", "Encoding and crypto", "Network", "Supply chain", "Cloud", "Blue team", "Forensics", "Mobile", "Hardware", "OSINT and live data", "Exploitation"];
 
+#[derive(Clone, Copy, PartialEq)]
+enum ExtSource {
+    BlackArch,
+    Kali,
+}
+
 fn builtin_matches(b: &Builtin, q: &str) -> bool {
     q.is_empty() || b.name.to_lowercase().contains(q) || b.desc.to_lowercase().contains(q) || b.group.to_lowercase().contains(q)
 }
@@ -160,7 +166,9 @@ fn tab_for(engine: Engine) -> Option<Tab> {
         Engine::Indicators => Tab::Indicators,
         Engine::Packets => Tab::Packets,
         Engine::Archive => Tab::Archive,
-        Engine::Chef | Engine::Crack | Engine::Crypto | Engine::Exploit | Engine::Recon | Engine::ThreatIntel | Engine::PortScan => return None,
+        Engine::Chef | Engine::Crack | Engine::Crypto | Engine::Exploit | Engine::Recon | Engine::ThreatIntel | Engine::PortScan
+        | Engine::Sdr | Engine::Rfid | Engine::Disk | Engine::Memory | Engine::Proc | Engine::Fuzz | Engine::Sigma
+        | Engine::WebCheck | Engine::Plist | Engine::Cloud | Engine::Symbolic => return None,
     })
 }
 
@@ -347,6 +355,7 @@ enum View {
     CryptoPrim,
     Symbolic,
     Cloud,
+    Extended(ExtSource),
     Coverage,
     Updates,
     Settings,
@@ -355,6 +364,9 @@ enum View {
 
 struct Toolkit {
     cats: Vec<Category>,
+    ext_blackarch: Vec<catalog::ExtTool>,
+    ext_kali: Vec<catalog::ExtTool>,
+    ext_page: usize,
     selected: Option<usize>,
     query: String,
     focus: FocusHandle,
@@ -583,8 +595,15 @@ fn capped(v: &[String]) -> Vec<String> {
 impl Toolkit {
     fn new(cats: Vec<Category>, cx: &mut Context<Self>) -> Self {
         let (chat_id, chat_log) = clippy::open_latest_chat();
+        let mut ext_blackarch = catalog::parse_extended(include_str!("../catalog-blackarch.txt"));
+        let mut ext_kali = catalog::parse_extended(include_str!("../catalog-kali.txt"));
+        ext_blackarch.sort_by(|a, b| a.category.cmp(&b.category).then(a.tool.name.to_lowercase().cmp(&b.tool.name.to_lowercase())));
+        ext_kali.sort_by(|a, b| a.tool.name.to_lowercase().cmp(&b.tool.name.to_lowercase()));
         Toolkit {
             cats,
+            ext_blackarch,
+            ext_kali,
+            ext_page: 0,
             selected: None,
             query: String::new(),
             focus: cx.focus_handle(),
@@ -847,6 +866,38 @@ impl Toolkit {
         }
     }
 
+    fn open_engine(&mut self, engine: Option<Engine>, url: &str, cx: &mut Context<Self>) {
+        match engine {
+            Some(Engine::Chef) => self.go(View::Chef, cx),
+            Some(Engine::Crack) => self.go(View::Crack, cx),
+            Some(Engine::Crypto) => self.go(View::Crypto, cx),
+            Some(Engine::Exploit) => self.go(View::Exploit, cx),
+            Some(Engine::Recon) => self.go(View::Recon, cx),
+            Some(Engine::PortScan) => self.go(View::PortScan, cx),
+            Some(Engine::ThreatIntel) => self.go(View::ThreatIntel, cx),
+            Some(Engine::Sdr) => self.go(View::Sdr, cx),
+            Some(Engine::Rfid) => self.go(View::Rfid, cx),
+            Some(Engine::Disk) => self.go(View::Disk, cx),
+            Some(Engine::Memory) => self.go(View::Memory, cx),
+            Some(Engine::Proc) => self.go(View::Proc, cx),
+            Some(Engine::Fuzz) => self.go(View::Fuzz, cx),
+            Some(Engine::Sigma) => self.go(View::Sigma, cx),
+            Some(Engine::WebCheck) => self.go(View::WebCheck, cx),
+            Some(Engine::Plist) => self.go(View::Plist, cx),
+            Some(Engine::Cloud) => self.go(View::Cloud, cx),
+            Some(Engine::Symbolic) => self.go(View::Symbolic, cx),
+            Some(e) => match tab_for(e) {
+                Some(tab) if self.file.is_some() => self.analyze_file(tab, cx),
+                Some(tab) => {
+                    self.pending = Some(tab);
+                    self.open_file(cx);
+                }
+                None => cx.open_url(url),
+            },
+            None => cx.open_url(url),
+        }
+    }
+
     fn builtin_row(&self, b: &'static Builtin, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id(SharedString::from(format!("builtin-{}", b.key)))
@@ -883,8 +934,6 @@ impl Toolkit {
             .flex()
             .items_center()
             .gap_2()
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| this.go(View::Catalog, cx)))
             .child(img(self.search_icon.clone()).w(px(15.)).h(px(15.)));
         if !self.query.is_empty() {
             bar = bar.child(
@@ -1543,6 +1592,22 @@ impl Toolkit {
                     .child(div().text_color(rgb(th().dim)).child(n.to_string())),
             );
         }
+        side = side.child(heading("EXTENDED").pt_3());
+        for (label, src, n) in [
+            ("BlackArch tools", ExtSource::BlackArch, self.ext_blackarch.len()),
+            ("Kali tools", ExtSource::Kali, self.ext_kali.len()),
+        ] {
+            let active = matches!(self.view, View::Extended(s) if s == src);
+            let id = match src { ExtSource::BlackArch => "ext-blackarch", ExtSource::Kali => "ext-kali" };
+            side = side.child(
+                button(id, format!("{label}  ({n})"))
+                    .bg(rgb(if active { th().surface_hi } else { th().nav }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ext_page = 0;
+                        this.go(View::Extended(src), cx);
+                    })),
+            );
+        }
         side = side.child(heading("SYSTEM").pt_3());
         for (label, id) in [("Engine coverage", "nav-cov"), ("Check updates", "nav-upd"), ("Settings", "nav-set")] {
             side = side.child(button(id, label).bg(rgb(th().nav)).on_click(cx.listener(move |this, _, _, cx| match id {
@@ -1563,6 +1628,97 @@ impl Toolkit {
             .child(div().text_xs().text_color(rgb(th().dim)).child("Powered by"))
             .child(img(self.logo.clone()).w(px(150.)).h(px(22.)));
         div().id("sidebar").w(px(self.sidebar_width)).h_full().flex_none().bg(rgb(th().bg1)).flex().flex_col().child(clippy_top).child(terminal_top).child(side).child(footer)
+    }
+
+    fn render_extended(&self, src: ExtSource, cx: &mut Context<Self>) -> AnyElement {
+        let (title, all) = match src {
+            ExtSource::BlackArch => ("BlackArch tools", &self.ext_blackarch),
+            ExtSource::Kali => ("Kali tools", &self.ext_kali),
+        };
+        let q = self.query.to_lowercase();
+        let hits: Vec<&catalog::ExtTool> = all
+            .iter()
+            .filter(|t| q.is_empty() || t.tool.name.to_lowercase().contains(&q) || t.tool.desc.to_lowercase().contains(&q) || t.category.to_lowercase().contains(&q))
+            .collect();
+        let per = 80usize;
+        let pages = (hits.len() + per - 1) / per;
+        let page = self.ext_page.min(pages.saturating_sub(1));
+        let mapped = hits.iter().filter(|t| t.tool.engine.is_some()).count();
+        let mut top = div().flex().flex_wrap().gap_2().items_center().child(self.back(cx));
+        if pages > 1 {
+            top = top
+                .child(button("ext-prev", "<- Prev").on_click(cx.listener(|this, _, _, cx| {
+                    this.ext_page = this.ext_page.saturating_sub(1);
+                    cx.notify();
+                })))
+                .child(button("ext-next", "Next ->").on_click(cx.listener(|this, _, _, cx| {
+                    this.ext_page = this.ext_page.saturating_add(1);
+                    cx.notify();
+                })));
+        }
+        let mut rows = div().id("ext-list").flex().flex_col().gap_1();
+        if hits.is_empty() {
+            rows = rows.child(div().p_4().text_color(rgb(th().dim)).child("No tools match that search."));
+        }
+        for t in hits.iter().skip(page * per).take(per) {
+            let name = t.tool.name.clone();
+            let desc = t.tool.desc.clone();
+            let url = t.tool.url.clone();
+            let url_click = url.clone();
+            let cat = t.category.clone();
+            let engine = t.tool.engine;
+            let id = SharedString::from(format!("ext-{}-{}", page, name));
+            rows = rows.child(
+                div()
+                    .id(id)
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(rgb(th().panel))
+                    .hover(|d| d.bg(rgb(th().hover)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_engine(engine, &url_click, cx)))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().text_color(rgb(th().text)).child(name))
+                            .when_some(engine, |d, e| d.child(div().px_2().rounded_md().text_xs().bg(rgb(th().good_bg)).text_color(rgb(th().good)).child(format!("mapped: {}", e.label()))))
+                            .when(engine.is_none(), |d| d.child(div().px_2().rounded_md().text_xs().bg(rgb(th().surface)).text_color(rgb(th().dim)).child("reference"))),
+                    )
+                    .when(!desc.is_empty(), |d| d.child(div().text_xs().text_color(rgb(th().text)).child(desc)))
+                    .child(div().text_xs().text_color(rgb(th().dim)).child(format!("{cat}   {url}"))),
+            );
+        }
+        div()
+            .id("extended")
+            .flex_1()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px_4()
+                    .pt_4()
+                    .pb_2()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().text_lg().child(format!("{title}  ({} tools)", all.len())))
+                    .child(div().text_sm().text_color(rgb(th().muted)).child(format!(
+                        "Page {} of {}   {} results   {mapped} with a mapped native engine family. Category-level mapping, not a byte-for-byte port of every upstream tool.",
+                        page + 1,
+                        pages.max(1),
+                        hits.len(),
+                    )))
+                    .child(top)
+                    .child(self.search_bar("ext-search", false, cx)),
+            )
+            .child(div().id("ext-scroll").flex_1().min_h(px(0.)).overflow_y_scroll().px_3().pb_3().child(rows))
+            .into_any_element()
     }
 
     fn render_catalog(&self, cx: &mut Context<Self>) -> (AnyElement, usize) {
@@ -1629,24 +1785,7 @@ impl Toolkit {
                         .bg(rgb(th().panel))
                         .hover(|d| d.bg(rgb(th().hover)))
                         .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| match engine {
-                            Some(Engine::Chef) => this.go(View::Chef, cx),
-                            Some(Engine::Crack) => this.go(View::Crack, cx),
-                            Some(Engine::Crypto) => this.go(View::Crypto, cx),
-                            Some(Engine::Exploit) => this.go(View::Exploit, cx),
-                            Some(Engine::Recon) => this.go(View::Recon, cx),
-                            Some(Engine::PortScan) => this.go(View::PortScan, cx),
-                            Some(Engine::ThreatIntel) => this.go(View::ThreatIntel, cx),
-                            Some(e) => match tab_for(e) {
-                                Some(tab) if this.file.is_some() => this.analyze_file(tab, cx),
-                                Some(tab) => {
-                                    this.pending = Some(tab);
-                                    this.open_file(cx);
-                                }
-                                None => cx.open_url(&url),
-                            },
-                            None => cx.open_url(&url),
-                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_engine(engine, &url, cx)))
                         .flex()
                         .flex_col()
                         .child(
@@ -5115,6 +5254,7 @@ impl Render for Toolkit {
             View::CryptoPrim => self.render_cryptoprim(cx),
             View::Symbolic => self.render_symbolic(cx),
             View::Cloud => self.render_cloud(cx),
+            View::Extended(src) => self.render_extended(*src, cx),
             View::PortScan => self.render_scan(cx),
             View::WebDisco => self.render_web(cx),
             View::Fingerprint => self.render_fp(cx),

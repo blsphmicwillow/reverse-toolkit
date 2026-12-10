@@ -25,6 +25,17 @@ pub enum Engine {
     Recon,
     ThreatIntel,
     PortScan,
+    Sdr,
+    Rfid,
+    Disk,
+    Memory,
+    Proc,
+    Fuzz,
+    Sigma,
+    WebCheck,
+    Plist,
+    Cloud,
+    Symbolic,
 }
 
 impl Engine {
@@ -52,6 +63,17 @@ impl Engine {
             Engine::Recon => "Recon (live DNS/HTTP)",
             Engine::ThreatIntel => "Threat intel (live feeds)",
             Engine::PortScan => "Port scan (live)",
+            Engine::Sdr => "SDR / IQ analysis",
+            Engine::Rfid => "RFID / Proxmark decode",
+            Engine::Disk => "Disk image / filesystem",
+            Engine::Memory => "Memory image scan",
+            Engine::Proc => "Live process / ptrace",
+            Engine::Fuzz => "Mutation fuzzer",
+            Engine::Sigma => "Sigma rule matching",
+            Engine::WebCheck => "Web security checks",
+            Engine::Plist => "Plist / iOS backup",
+            Engine::Cloud => "Cloud posture",
+            Engine::Symbolic => "Symbolic solver",
         }
     }
 }
@@ -75,25 +97,35 @@ pub struct Category {
 pub fn engine_for(cat: &str, name: &str) -> Option<Engine> {
     use Engine::*;
     let engine = match name {
-        "Ghidra" | "radare2" | "Cutter" | "Rizin" | "x64dbg" | "Binary Ninja API" => Functions,
+        "Ghidra" | "radare2" | "Cutter" | "Rizin" | "Binary Ninja API" => Functions,
         "Capstone" => Disassembly,
         "RetDec" => Decompile,
         "ILSpy" => Dotnet,
-        "Frida" | "angr" | "Unicorn" | "Qiling Framework" | "Speakeasy" | "Triton" | "Z3" | "KLEE" => Emulate,
+        "angr" | "Unicorn" | "Qiling Framework" | "Speakeasy" => Emulate,
+        "Triton" | "Z3" | "KLEE" => Symbolic,
+        "Frida" | "x64dbg" => Proc,
         "Keystone" | "Metasploit" | "PwnTools" | "PEDA" | "Pwndbg" | "GEF" => Exploit,
-        "AFL++" | "LibAFL" | "Honggfuzz" | "OSS-Fuzz" | "Fuzzilli" | "Boofuzz" | "Syzkaller" => Exploit,
+        "AFL++" | "LibAFL" | "Honggfuzz" | "OSS-Fuzz" | "Fuzzilli" | "Boofuzz" | "Syzkaller" => Fuzz,
         "ImHex" | "PEfile" | "LIEF" => Overview,
         "Detect It Easy" => Detect,
-        "Capa" | "Sigma" | "MITRE ATT&CK" => Detect,
+        "Capa" | "MITRE ATT&CK" => Detect,
+        "Sigma" => Sigma,
         "Binwalk" | "UEFITool" | "CHIPSEC" | "FirmAE" | "Firmadyne" => Carve,
+        "GNU Radio" | "HackRF" | "Universal Radio Hacker" => Sdr,
+        "Proxmark3" => Rfid,
+        "The Sleuth Kit" | "Autopsy" | "Plaso" => Disk,
+        "Volatility 3" | "MemProcFS" => Memory,
+        "OWASP ZAP" | "Nuclei" => WebCheck,
+        "Mobile Verification Toolkit" | "libimobiledevice" => Plist,
+        "Prowler" | "ScoutSuite" => Cloud,
         "YARA" | "YARA-X" => Yara,
         "CyberChef" | "Ciphey" => Chef,
         "RsaCtfTool" | "SageMath" => Crypto,
         "Hashcat" | "John the Ripper" | "OpenSSL" | "libsodium" => Crack,
         "JADX" | "Apktool" | "MobSF" | "Androguard" | "GDA" | "Objection" | "Oletools" => Archive,
-        "Mobile Verification Toolkit" | "libimobiledevice" | "OWASP MASTG" => Archive,
+        "OWASP MASTG" => Archive,
         "FLOSS" => Strings,
-        "Gitleaks" | "Trivy" | "Grype" | "Syft" | "Checkov" | "Prowler" | "ScoutSuite" | "Kubescape" | "Kube-bench" => Secrets,
+        "Gitleaks" | "Trivy" | "Grype" | "Syft" | "Checkov" | "Kubescape" | "Kube-bench" => Secrets,
         "MISP" | "OpenCTI" => ThreatIntel,
         "Nmap" | "RustScan" => PortScan,
         "Chainsaw" | "Hayabusa" => Evtx,
@@ -133,6 +165,129 @@ pub fn parse_catalog(text: &str) -> Vec<Category> {
         }
     }
     cats
+}
+
+/// One row from the extended BlackArch/Kali catalog. Category is the upstream grouping.
+pub struct ExtTool {
+    pub category: String,
+    pub tool: Tool,
+}
+
+/// Parse the generated BlackArch/Kali files: Name | URL | description | category.
+pub fn parse_extended(text: &str) -> Vec<ExtTool> {
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.splitn(4, '|').map(str::trim);
+        let name = parts.next().unwrap_or("");
+        let url = parts.next().unwrap_or("");
+        let desc = parts.next().unwrap_or("");
+        let cat = parts.next().unwrap_or("");
+        if name.is_empty() || !url.starts_with("http") {
+            continue;
+        }
+        let engine = engine_for_ext(cat, name, desc);
+        out.push(ExtTool { category: cat.to_string(), tool: Tool { name: name.into(), url: url.into(), desc: desc.into(), note: String::new(), engine } });
+    }
+    out
+}
+
+/// Family-level mapping for the extended catalogs. This is a category/keyword classifier, not a
+/// claim that the upstream tool was ported function for function.
+pub fn engine_for_ext(cat: &str, name: &str, desc: &str) -> Option<Engine> {
+    use Engine::*;
+    let c = cat.to_ascii_lowercase();
+    let n = name.to_ascii_lowercase();
+    let d = desc.to_ascii_lowercase();
+    let hay = format!("{n} {d}");
+    // Exact-name families first: Kali's generated rows only have a generic description.
+    match n.as_str() {
+        "nmap" | "amap" | "arp-scan" | "fping" | "masscan" | "unicornscan" | "pnscan" | "dscan" | "ike-scan" | "netdiscover" | "arpwatch" | "0trace" | "traceroute" | "hping3" | "rustscan" | "naabu" => return Some(PortScan),
+        "sqlmap" | "nikto" | "dirb" | "wapiti" | "zaproxy" | "uniscan" | "eyewitness" | "whatweb" | "wpscan" | "joomscan" | "dalfox" | "xsser" | "jaeles" | "nuclei" | "ffuf" | "gobuster" | "dirbuster" | "wfuzz" | "commix" | "jsql" | "beef-xss" | "w3af" | "skipfish" | "httrack" | "wget" | "curl" | "hurl" => return Some(WebCheck),
+        "hashcat" | "john" | "hydra" | "medusa" | "ophcrack" | "rainbowcrack" | "rcracki-mt" | "fcrackzip" | "crunch" | "maskprocessor" | "statsprocessor" | "name-that-hash" | "patator" | "bruteshark" | "sprayingtoolkit" | "passdetective" | "cewl" | "pskr Noble" => return Some(Crack),
+        "openssl" | "cryptolyzer" | "cryptsetup" | "cryptsetup-nuke-password" | "ccrypt" | "gtkhash" | "cryptcat" | "testssl.sh" => return Some(Crypto),
+        "binwalk" | "binwalk3" | "firmware-mod-kit" | "flashrom" | "gparted" | "parted" | "ddrescue" | "testdisk" | "magicrescue" | "myrescue" | "recoverdm" | "recoverjpeg" | "afflib" | "libewf" | "gdisk" | "dislocker" | "sleuthkit" | "plaso" | "forensic-artifacts" | "hivex" | "reglookup" | "dfvfs" | "dfwinreg" | "grokevt" | "exifprobe" | "libimage-exiftool-perl" => return Some(Disk),
+        "yara" | "clamav" | "chkrootkit" | "tiger" | "quark-engine" | "detect-it-easy" | "peass-ng" | "readpe" | "ssdeep" | "hashdeep" | "nsrl" => return Some(Detect),
+        "gdb" | "gdb-peda" | "radare2" | "rizin" | "rizin-cutter" | "rz-ghidra" | "edb-debugger" | "imhex" | "capstone" | "distorm3" | "ghidra" | "frida" | "frida-tools" | "hotpatch" | "readpe" | "hyperion" => return Some(Functions),
+        "aflplusplus" | "sfuzz" | "spike" | "pyinstaller" | "donut-shellcode" | "pack" | "pack2" => return Some(Fuzz),
+        "wireshark" | "tcpflow" | "tcpreplay" | "netsniff-ng" | "dsniff" | "ettercap" | "responder" | "bettercap-ui" | "mitmproxy" | "proxychains-ng" | "sslh" | "stunnel" | "snort" | "sniffjoke" | "p0f" | "net-snmp" | "socat" => return Some(Packets),
+        "aircrack-ng" | "kismet" | "hostapd-mana" | "hostapd-wpe" | "reaver" | "hcxtools" | "sparrow-wifi" | "wifipumpkin3" | "ubertooth" | "hackrf" | "sdrangel" | "uhd" | "kalibrate-rtl" | "chirp" | "bluez" | "bluetooth" | "vwifi-dkms" | "ruby-pedump" | "blue-hydra" => return Some(Sdr),
+        "proxmark3" | "rfcat" | "rfid" | "mifare" => return Some(Rfid),
+        "jadx" | "dex2jar" | "android-sdk-meta" | "google-nexus-tools" | "libsmali-java" | "apktool" | "apksigner" | "zxing" => return Some(Archive),
+        "metasploit-framework" | "exploitdb" | "exploitdb-bin-sploits" | "armitage" | "beef-xss" | "routersploit" | "pocsuite3" | "sliver" | "merlin" | "merlin-agent" | "powershell-empire" | "poshc2" | "cisco-global-exploiter" | "cisco-auditing-tool" | "jboss-autopwn" | "ysoserial" => return Some(Exploit),
+        "theharvester" | "recon-ng" | "spiderfoot" | "maltego-teeth" | "osrframework" | "cloud-enum" | "dnsmap" | "dnscat2" | "dns2tcp" | "whois" | "dnsrecon" | "amass" | "sublist3r" | "maigret" | "sherlock" => return Some(Recon),
+        "azurehound" | "bloodhound" | "bloodhound.py" | "snaffler-ng" | "netexec" | "crackmapexec" | "impacket" | "impacket-scripts" | "evil-winrm-py" | "dploot" | "krbrelayx" | "wmi" | "sprayingtoolkit" | "passing-the-hash" | "chntpw" | "reglookup" => return Some(Indicators),
+        "kubernetes-helm" | "kustomize" | "cri-tools" | "cilium-cli" | "calico" | "spire" | "cosign" | "slimtoolkit" | "gitleaks" | "docker" => return Some(Cloud),
+        "steghide" | "ciphey" | "cyberchef" | "exe2hexbat" => return Some(Chef),
+        _ => {}
+    }
+    let has = |words: &[&str]| words.iter().any(|w| c.contains(w) || hay.contains(w));
+    if has(&["reversing", "disassembl", "decompil", "ghidra", "radare", "rizin", "binary ninja", "ida "]) {
+        return Some(Functions);
+    }
+    if has(&["debugger", "frida", "gdb", "ptrace", "x64dbg", "windbg"]) {
+        return Some(Proc);
+    }
+    if has(&["symbolic", "smt", "z3", "klee", "angr", "triton"]) {
+        return Some(Symbolic);
+    }
+    if has(&["fuzz", "afl", "honggfuzz", "boofuzz", "syzkaller", "libfuzzer"]) {
+        return Some(Fuzz);
+    }
+    if has(&["webapp", "web application", "sqlmap", "burp", "nikto", "zap", "nuclei", "gobuster", "ffuf", "dirb", "wpscan", "joomscan", "dalfox", "xsser"]) {
+        return Some(WebCheck);
+    }
+    if has(&["scanner", "port scan", "nmap", "masscan", "rustscan", "naabu", "netdiscover", "arp-scan"]) {
+        return Some(PortScan);
+    }
+    if has(&["cracker", "password", "hashcat", "john", "hydra", "medusa", "patator", "crunch"]) {
+        return Some(Crack);
+    }
+    if has(&["crypto", "cipher", "openssl", "rsa", "aes", "hash", "certificate", "tls", "ssl"]) {
+        return Some(Crypto);
+    }
+    if has(&["forensic", "sleuth", "autopsy", "volatility", "memory", "plaso", "timeline", "carver", "recover", "ddrescue"]) {
+        if has(&["memory", "volatility", "memprocfs", "ram "]) {
+            return Some(Memory);
+        }
+        return Some(Disk);
+    }
+    if has(&["malware", "yara", "clamav", "antivirus", "capa", "detect", "pe ", "elf "]) {
+        return Some(Detect);
+    }
+    if has(&["sniffer", "packet", "wireshark", "tcpdump", "zeek", "suricata", "spoof", "tunnel", "proxy", "mitm", "voip", "sip", "dns", "network"]) {
+        return Some(Packets);
+    }
+    if has(&["rfid", "proxmark", "nfc", "mifare", "em4100"]) {
+        return Some(Rfid);
+    }
+    if has(&["sdr", "radio", "hackrf", "gnuradio", "wireless", "wifi", "bluetooth", "zigbee", "sdrangel", "urh"]) {
+        return Some(Sdr);
+    }
+    if has(&["mobile", "android", "apk", "ios", "ipa", "jadx", "apktool", "dex"]) {
+        return Some(Archive);
+    }
+    if has(&["hardware", "firmware", "uefi", "binwalk", "jtag", "openocd", "chipsec", "bios"]) {
+        return Some(Carve);
+    }
+    if has(&["stego", "steganography", "encoding", "cyberchef"]) {
+        return Some(Chef);
+    }
+    if has(&["cloud", "aws", "azure", "gcp", "kubernetes", "docker", "container", "iac"]) {
+        return Some(Cloud);
+    }
+    if has(&["osint", "recon", "harvest", "subdomain", "sherlock", "maigret", "social", "username", "email", "dnsenum", "amass"]) {
+        return Some(Recon);
+    }
+    if has(&["exploit", "metasploit", "payload", "shellcode", "msf", "cobalt", "empire", "beef"]) {
+        return Some(Exploit);
+    }
+    if has(&["yara", "sigma", "detection", "ids", "siem", "threat", "ioc", "mitre"]) {
+        return Some(Yara);
+    }
+    None
 }
 
 #[cfg(test)]
@@ -199,8 +354,29 @@ mod tests {
             Engine::Recon,
             Engine::ThreatIntel,
             Engine::PortScan,
+            Engine::Sdr,
+            Engine::Rfid,
+            Engine::Disk,
+            Engine::Memory,
+            Engine::Proc,
+            Engine::Fuzz,
+            Engine::Sigma,
+            Engine::WebCheck,
+            Engine::Plist,
+            Engine::Cloud,
+            Engine::Symbolic,
         ] {
             assert!(all.iter().any(|t| t.engine == Some(e)), "no catalog row maps to {}", e.label());
         }
+    }
+
+    #[test]
+    fn extended_catalogs_parse() {
+        let ba = parse_extended(include_str!("../catalog-blackarch.txt"));
+        let kali = parse_extended(include_str!("../catalog-kali.txt"));
+        assert!(ba.len() > 2800, "blackarch {}", ba.len());
+        assert!(kali.len() > 300, "kali {}", kali.len());
+        assert!(ba.iter().filter(|t| t.tool.engine.is_some()).count() > 1000, "mapped blackarch");
+        assert!(kali.iter().filter(|t| t.tool.engine.is_some()).count() > 100, "mapped kali");
     }
 }
