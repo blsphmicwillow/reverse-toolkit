@@ -1,6 +1,6 @@
 [package]
 name = "reverse-toolkit"
-version = "1.0.12"
+version = "1.0.13"
 edition = "2021"
 description = "Reverse Toolkit: GPUI catalog of reverse engineering and security tools"
 license = "MIT"

@@ -5646,7 +5646,7 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(1000.), px(680.))),
+                window_min_size: Some(size(px(900.), px(680.))),
                 titlebar: Some(TitlebarOptions { title: Some("Reverse Toolkit".into()), ..Default::default() }),
                 app_id: Some("reverse-toolkit".into()),
                 ..Default::default()
