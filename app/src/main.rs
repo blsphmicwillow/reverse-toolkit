@@ -1877,7 +1877,7 @@ impl Toolkit {
                     .gap_2()
                     .child(div().text_lg().child(format!("{title}  ({} tools)", all.len())))
                     .child(div().text_sm().text_color(rgb(th().muted)).child(format!(
-                        "Page {} of {}   {} results   {mapped} with a mapped native engine family. Category-level mapping, not a byte-for-byte port of every upstream tool.",
+                        "Page {} of {}   {} results   {mapped} with a mapped native engine family. Tools are grouped by function across BlackArch and Kali; this is family mapping, not a byte-for-byte port of every upstream tool.",
                         page + 1,
                         pages.max(1),
                         hits.len(),
@@ -3905,7 +3905,12 @@ impl Toolkit {
         for (title, tools) in [("BlackArch", &self.ext_blackarch), ("Kali", &self.ext_kali)] {
             let st = catalog::ext_stats(tools);
             let pct = if st.total == 0 { 0.0 } else { st.mapped as f64 * 100.0 / st.total as f64 };
-            let mut lines = vec![format!("{title}: {}/{} mapped ({pct:.1}%)", st.mapped, st.total)];
+            let mut lines = vec![format!("{title}: {}/{} mapped ({pct:.1}%)", st.mapped, st.total), String::new(), "Functional groups".into()];
+            for (cat, mapped, total) in st.by_category.iter().take(16) {
+                lines.push(format!("  {mapped:>5}/{total:<5}  {cat}"));
+            }
+            lines.push(String::new());
+            lines.push("Mapped engine families".into());
             for (engine, n) in st.by_engine.iter().take(20) {
                 lines.push(format!("  {n:>5}  {engine}"));
             }

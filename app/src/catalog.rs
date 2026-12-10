@@ -205,10 +205,76 @@ pub fn parse_catalog(text: &str) -> Vec<Category> {
     cats
 }
 
-/// One row from the extended BlackArch/Kali catalog. Category is the upstream grouping.
+/// One row from the extended BlackArch/Kali catalog. Category is the functional group shown
+/// in the catalog, not the raw upstream category.
 pub struct ExtTool {
     pub category: String,
     pub tool: Tool,
+}
+
+/// Functional grouping used by the extended catalog. Engine coverage wins, then upstream
+/// BlackArch category, then Kali name keywords, then a utility bucket.
+pub fn functional_category(cat: &str, name: &str, desc: &str) -> &'static str {
+    use Engine::*;
+    let c = cat.to_ascii_lowercase();
+    if c == "code-audit" {
+        return "Code audit";
+    }
+    if let Some(e) = engine_for_ext(cat, name, desc) {
+        return match e {
+            Overview | Functions | Decompile | Disassembly | Emulate | Strings | Symbolic | Dotnet => "Binary analysis",
+            WebCheck => "Web",
+            Packets | PortScan | Recon | ThreatIntel => "Network and recon",
+            Sdr | Rfid => "Wireless and RF",
+            Crack | Crypto | Secrets => "Crypto and credentials",
+            Detect | Carve | Yara | Indicators | Evtx | Sigma | Disk | Memory | Proc => "Defensive and forensics",
+            Cloud => "Cloud and identity",
+            Exploit | Fuzz => "Exploitation",
+            Archive | Plist => "Mobile and archives",
+            Chef => "Encoding and utilities",
+        };
+    }
+    match c.as_str() {
+        "webapp" => "Web",
+        "scanner" | "fingerprint" | "recon" | "social" | "database" | "proxy" | "tunnel" | "networking" | "sniffer" | "voip" => "Network and recon",
+        "cracker" | "crypto" => "Crypto and credentials",
+        "forensic" | "defensive" | "malware" | "honeypot" => "Defensive and forensics",
+        "wireless" | "radio" | "bluetooth" | "drone" | "hardware" => "Wireless and RF",
+        "exploitation" | "backdoor" | "dos" | "fuzzer" | "keylogger" => "Exploitation",
+        "mobile" => "Mobile and archives",
+        "windows" => "Cloud and identity",
+        "binary" | "reversing" | "decompiler" | "packer" => "Binary analysis",
+        "code-audit" => "Code audit",
+        _ => {
+            let n = name.to_ascii_lowercase();
+            let d = desc.to_ascii_lowercase();
+            let hay = format!("{n} {d}");
+            let has = |words: &[&str]| words.iter().any(|w| hay.contains(w));
+            if has(&["sql", "http", "web", "burp", "zap", "dirb", "gobuster", "nikto", "nuclei"]) {
+                "Web"
+            } else if has(&["wifi", "wpa", "bluetooth", "sdr", "rfid", "nfc", "radio", "zigbee"]) {
+                "Wireless and RF"
+            } else if has(&["forensic", "sleuth", "volatility", "memory", "disk", "recover", "carve", "evtx", "registry"]) {
+                "Defensive and forensics"
+            } else if has(&["crack", "hash", "password", "john", "hydra", "credential", "token"]) {
+                "Crypto and credentials"
+            } else if has(&["exploit", "metasploit", "payload", "shellcode", "backdoor", "c2"]) {
+                "Exploitation"
+            } else if has(&["android", "apk", "ios", "mobile", "plist", "ipa"]) {
+                "Mobile and archives"
+            } else if has(&["cloud", "aws", "azure", "gcp", "kubernetes", "docker", "active directory", "kerberos", "ldap"]) {
+                "Cloud and identity"
+            } else if has(&["reverse", "debug", "disassem", "decompil", "binary", "elf", "pe "]) {
+                "Binary analysis"
+            } else if has(&["osint", "recon", "dns", "whois", "subdomain", "scanner", "port", "network", "packet", "sniff"]) {
+                "Network and recon"
+            } else if has(&["code", "audit", "sast", "secret", "semgrep", "snyk"]) {
+                "Code audit"
+            } else {
+                "Utilities and automation"
+            }
+        }
+    }
 }
 
 /// Parse the generated BlackArch/Kali files: Name | URL | description | category.
@@ -227,7 +293,8 @@ pub fn parse_extended(text: &str) -> Vec<ExtTool> {
             continue;
         }
         let engine = engine_for_ext(cat, name, desc);
-        out.push(ExtTool { category: cat.to_string(), tool: Tool { name: name.into(), url: url.into(), desc: desc.into(), note: String::new(), engine } });
+        let category = functional_category(cat, name, desc).to_string();
+        out.push(ExtTool { category, tool: Tool { name: name.into(), url: url.into(), desc: desc.into(), note: String::new(), engine } });
     }
     out
 }
@@ -511,5 +578,11 @@ mod tests {
         let s = ext_stats(&ba);
         assert!(s.mapped > 1000 && s.total > 2800);
         assert!(s.by_engine.iter().any(|(name, _)| name.contains("Functions")));
+        let groups: std::collections::BTreeSet<&str> = ba.iter().chain(kali.iter()).map(|t| t.category.as_str()).collect();
+        assert!(groups.len() <= 12, "{groups:?}");
+        assert!(groups.contains("Binary analysis") && groups.contains("Network and recon"));
+        assert_eq!(functional_category("kali", "nmap", ""), "Network and recon");
+        assert_eq!(functional_category("kali", "vim", ""), "Utilities and automation");
+        assert_eq!(functional_category("wireless", "kismet", ""), "Wireless and RF");
     }
 }
