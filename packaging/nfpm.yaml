@@ -1,0 +1,20 @@
+name: reverse-toolkit
+arch: amd64
+platform: linux
+version: ${VERSION}
+section: utils
+priority: optional
+maintainer: blsphmicwillow
+vendor: blsphmicwillow
+homepage: https://github.com/blsphmicwillow/reverse-toolkit
+license: MIT
+description: |
+  Native Rust reverse engineering and security toolkit with a catalog of
+  BlackArch, Kali and built-in engines.
+contents:
+  - src: app/target/release/reverse-toolkit
+    dst: /usr/bin/reverse-toolkit
+  - src: app/assets/reverse-toolkit.desktop
+    dst: /usr/share/applications/reverse-toolkit.desktop
+  - src: app/assets/icon.png
+    dst: /usr/share/icons/hicolor/256x256/apps/reverse-toolkit.png

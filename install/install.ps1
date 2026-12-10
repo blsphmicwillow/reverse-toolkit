@@ -1,55 +1,35 @@
 # Reverse Toolkit installer for Windows.
-# Downloads the release build from GitHub and installs it for the current user.
-# The asset name is the one .github/workflows/release.yml publishes.
-[CmdletBinding()]
+# Downloads the per-user NSIS setup from the GitHub release and runs it silently.
 param(
     [string]$Version = "latest",
-    [string]$InstallDir = "$env:LOCALAPPDATA\Programs\ReverseToolkit",
-    [string]$File = "",
-    [switch]$NoShortcut
+    [string]$File = ""
 )
 
 $ErrorActionPreference = "Stop"
-$Repo = "blsphmicwillow/reverse-toolkit"
-$Asset = "reverse-toolkit-windows-x86_64.exe"
+$repo = "blsphmicwillow/reverse-toolkit"
+$asset = "reverse-toolkit-windows-x86_64-setup.exe"
+$tmp = Join-Path $env:TEMP ("reverse-toolkit-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $tmp | Out-Null
 
-if ($env:PROCESSOR_ARCHITECTURE -notin @("AMD64", "x86")) {
-    throw "No Windows build for $env:PROCESSOR_ARCHITECTURE (x86_64 only)."
-}
-
-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-$Exe = Join-Path $InstallDir "reverse-toolkit.exe"
-
-if ($File -ne "") {
-    if (-not (Test-Path $File)) { throw "No such file: $File" }
-    Write-Host "Installing from $File"
-    Copy-Item -Path $File -Destination $Exe -Force
-} else {
-    if ($Version -eq "latest") {
-        $Url = "https://github.com/$Repo/releases/latest/download/$Asset"
+try {
+    if ($File) {
+        if (-not (Test-Path $File)) { throw "No such file: $File" }
+        $setup = (Resolve-Path $File).Path
     } else {
-        $Url = "https://github.com/$Repo/releases/download/$Version/$Asset"
+        $url = if ($Version -eq "latest") {
+            "https://github.com/$repo/releases/latest/download/$asset"
+        } else {
+            "https://github.com/$repo/releases/download/$Version/$asset"
+        }
+        $setup = Join-Path $tmp $asset
+        Write-Host "Downloading $asset"
+        Invoke-WebRequest -Uri $url -OutFile $setup -UseBasicParsing
     }
-    Write-Host "Downloading $Asset"
-    Invoke-WebRequest -Uri $Url -OutFile $Exe -UseBasicParsing
+    Write-Host "Running installer"
+    $p = Start-Process -FilePath $setup -ArgumentList "/S" -Wait -PassThru
+    if ($p.ExitCode -ne 0) { throw "Installer exited with code $($p.ExitCode)" }
+    Write-Host "Installed to $env:LOCALAPPDATA\Reverse Toolkit"
+    Write-Host "Launch it from the Start Menu or Desktop shortcut."
+} finally {
+    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
-
-if (-not (Test-Path $Exe)) {
-    throw "Install failed: no binary at $Exe"
-}
-
-if (-not $NoShortcut) {
-    $StartMenu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
-    New-Item -ItemType Directory -Force -Path $StartMenu | Out-Null
-    $Link = Join-Path $StartMenu "Reverse Toolkit.lnk"
-    $Shell = New-Object -ComObject WScript.Shell
-    $Shortcut = $Shell.CreateShortcut($Link)
-    $Shortcut.TargetPath = $Exe
-    $Shortcut.WorkingDirectory = $InstallDir
-    $Shortcut.Description = "Reverse Toolkit"
-    $Shortcut.Save()
-    Write-Host "Start menu shortcut: $Link"
-}
-
-Write-Host "Installed: $Exe"
-Write-Host "Run it with: `"$Exe`""

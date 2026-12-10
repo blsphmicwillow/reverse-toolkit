@@ -26,7 +26,14 @@ Assets published by the release workflow:
   reverse-toolkit-macos-arm64.zip
   reverse-toolkit-macos-x86_64.zip
   reverse-toolkit-freebsd-x86_64.tar.gz
-  reverse-toolkit-windows-x86_64.exe     (use install.ps1 on Windows)
+  reverse-toolkit-freebsd-x86_64.pkg
+  reverse-toolkit-linux-x86_64.deb
+  reverse-toolkit-linux-x86_64.rpm
+  reverse-toolkit-macos-arm64.dmg
+  reverse-toolkit-macos-x86_64.dmg
+  reverse-toolkit-source.tar.gz          (OpenBSD/NetBSD source build)
+  reverse-toolkit-windows-x86_64.exe
+  reverse-toolkit-windows-x86_64-setup.exe (use install.ps1 on Windows)
 EOF
 }
 
@@ -47,6 +54,7 @@ fi
 
 os="$(uname -s)"
 arch="$(uname -m)"
+SOURCE_BUILD=0
 
 case "$os" in
     Linux)
@@ -65,6 +73,12 @@ case "$os" in
     FreeBSD)
         [ "$arch" = "amd64" ] || [ "$arch" = "x86_64" ] || { echo "No FreeBSD build for $arch (x86_64 only)."; exit 1; }
         asset="reverse-toolkit-freebsd-x86_64.tar.gz"
+        [ -n "$PREFIX" ] || PREFIX="$HOME/.local/bin"
+        ;;
+    OpenBSD|NetBSD)
+        command -v cargo >/dev/null 2>&1 || { echo "A Rust toolchain is required to build on $os."; exit 1; }
+        asset="reverse-toolkit-source.tar.gz"
+        SOURCE_BUILD=1
         [ -n "$PREFIX" ] || PREFIX="$HOME/.local/bin"
         ;;
     *)
@@ -97,6 +111,21 @@ else
 fi
 
 mkdir -p "$PREFIX"
+
+if [ "$SOURCE_BUILD" = 1 ]; then
+    echo "Building from source on $os"
+    tar xzf "$src" -C "$tmp"
+    dir="$(find "$tmp" -maxdepth 1 -type d -name 'reverse-toolkit-*' | head -1)"
+    [ -n "$dir" ] || { echo "Source archive layout not recognized."; exit 1; }
+    (cd "$dir/app" && cargo build --release --locked)
+    install -m 0755 "$dir/app/target/release/reverse-toolkit" "$PREFIX/reverse-toolkit"
+    echo "Installed: $PREFIX/reverse-toolkit"
+    case ":$PATH:" in
+        *":$PREFIX:"*) ;;
+        *) echo "Add $PREFIX to PATH to run it from any shell." ;;
+    esac
+    exit 0
+fi
 
 # Install by file type so a downloaded AppImage, tarball or macOS zip all work.
 case "$src" in

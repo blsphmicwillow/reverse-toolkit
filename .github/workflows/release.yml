@@ -22,8 +22,24 @@ jobs:
       - run: cargo test --release
       - run: cargo build --release
       - run: Copy-Item target/release/reverse-toolkit.exe reverse-toolkit-windows-x86_64.exe
+      - name: Build NSIS installer
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches.Groups[1].Value
+          $nsi = (Resolve-Path ..\packaging\windows\installer.nsi).Path
+          & "C:\Program Files (x86)\NSIS\makensis.exe" `
+            /DAPP_EXE="$PWD\target\release\reverse-toolkit.exe" `
+            /DOUT_FILE="$PWD\reverse-toolkit-windows-x86_64-setup.exe" `
+            /DICON="$PWD\assets\icon.ico" `
+            /DPRODUCT_VERSION="$v" `
+            $nsi
       - uses: actions/upload-artifact@v4
-        with: { name: windows, path: app/reverse-toolkit-windows-x86_64.exe }
+        with:
+          name: windows
+          path: |
+            app/reverse-toolkit-windows-x86_64.exe
+            app/reverse-toolkit-windows-x86_64-setup.exe
 
   macos:
     runs-on: macos-latest
@@ -58,8 +74,16 @@ jobs:
           PLIST
           codesign --force --deep -s - "$APP"
           ditto -c -k --keepParent "$APP" reverse-toolkit-macos-${{ matrix.arch }}.zip
+          mkdir -p dmg
+          cp -R "$APP" dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "Reverse Toolkit" -srcfolder dmg -ov -format UDZO reverse-toolkit-macos-${{ matrix.arch }}.dmg
       - uses: actions/upload-artifact@v4
-        with: { name: "macos-${{ matrix.arch }}", path: "app/reverse-toolkit-macos-${{ matrix.arch }}.zip" }
+        with:
+          name: "macos-${{ matrix.arch }}"
+          path: |
+            app/reverse-toolkit-macos-${{ matrix.arch }}.zip
+            app/reverse-toolkit-macos-${{ matrix.arch }}.dmg
 
   linux:
     runs-on: ubuntu-24.04 # PipeWire >= 0.3.53 for Clippy's native PipeWire audio (22.04 has 0.3.48)
@@ -83,12 +107,21 @@ jobs:
           chmod +x appimagetool-x86_64.AppImage
           ARCH=x86_64 ./appimagetool-x86_64.AppImage AppDir reverse-toolkit-linux-x86_64.AppImage
           tar czf reverse-toolkit-linux-x86_64.tar.gz -C target/release reverse-toolkit
+      - name: Build deb and rpm
+        working-directory: .
+        run: |
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          VERSION="${GITHUB_REF_NAME#v}" nfpm package -f packaging/nfpm.yaml -p deb -t reverse-toolkit-linux-x86_64.deb
+          VERSION="${GITHUB_REF_NAME#v}" nfpm package -f packaging/nfpm.yaml -p rpm -t reverse-toolkit-linux-x86_64.rpm
       - uses: actions/upload-artifact@v4
         with:
           name: linux
           path: |
             app/reverse-toolkit-linux-x86_64.AppImage
             app/reverse-toolkit-linux-x86_64.tar.gz
+            reverse-toolkit-linux-x86_64.deb
+            reverse-toolkit-linux-x86_64.rpm
 
   freebsd:
     runs-on: ubuntu-latest
@@ -124,13 +157,47 @@ jobs:
               exit 1
             }
             tar czf reverse-toolkit-freebsd-x86_64.tar.gz -C target/release reverse-toolkit
+            VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+            mkdir -p stage/usr/local/bin stage/usr/local/share/applications stage/usr/local/share/icons/hicolor/256x256/apps
+            install -m 0755 target/release/reverse-toolkit stage/usr/local/bin/reverse-toolkit
+            install -m 0644 assets/reverse-toolkit.desktop stage/usr/local/share/applications/reverse-toolkit.desktop
+            install -m 0644 assets/icon.png stage/usr/local/share/icons/hicolor/256x256/apps/reverse-toolkit.png
+            cat > +MANIFEST <<EOF
+            name: reverse-toolkit
+            version: "$VERSION"
+            origin: misc/reverse-toolkit
+            comment: "Native reverse engineering and security toolkit"
+            maintainer: "blsphmicwillow"
+            www: "https://github.com/blsphmicwillow/reverse-toolkit"
+            abi: "FreeBSD:14:amd64"
+            arch: "freebsd:14:x86:64"
+            categories: [security, devel]
+            desc: "Native Rust reverse engineering and security toolkit"
+            EOF
+            pkg create -m +MANIFEST -r stage -o .
+            mv reverse-toolkit-*.pkg reverse-toolkit-freebsd-x86_64.pkg
       - uses: actions/upload-artifact@v4
-        with: { name: freebsd, path: app/reverse-toolkit-freebsd-x86_64.tar.gz }
+        if: always()
+        with:
+          name: freebsd
+          path: |
+            app/reverse-toolkit-freebsd-x86_64.tar.gz
+            app/reverse-toolkit-freebsd-x86_64.pkg
+
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Source tarball for BSDs
+        working-directory: .
+        run: git archive --format=tar.gz --prefix=reverse-toolkit-${GITHUB_REF_NAME#v}/ HEAD -o reverse-toolkit-source.tar.gz
+      - uses: actions/upload-artifact@v4
+        with: { name: source, path: reverse-toolkit-source.tar.gz }
 
   release:
     # Publish the assets that exist, even if one platform job failed.
     if: ${{ always() && startsWith(github.ref, 'refs/tags/') }}
-    needs: [windows, macos, linux, freebsd]
+    needs: [windows, macos, linux, freebsd, source]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

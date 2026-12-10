@@ -8,6 +8,20 @@ the matching native engine opens; the `Engine coverage` view lists the full mapp
 
 The app source is in [`app/`](app/).
 
+## Install
+
+Prebuilt packages are attached to every GitHub release:
+
+- Linux: AppImage, `.deb`, `.rpm`, and `.tar.gz`
+- Windows: portable `.exe` and a per-user NSIS setup
+- macOS: `.dmg` and `.zip` for Apple Silicon and Intel
+- FreeBSD: `.pkg` and `.tar.gz`
+- OpenBSD / NetBSD: source tarball built by `install/install.sh`
+- Arch Linux: `packaging/PKGBUILD`
+
+Use `install/install.sh` on Linux, macOS and the BSDs, `install/install.ps1`
+for the Windows setup, or `install/install-portable.ps1` for the portable exe. Packaging details are in [`packaging/`](packaging/).
+
 ## What it does
 
 ### Native analysis engines (`Analyze file`, or drop a file on the window)

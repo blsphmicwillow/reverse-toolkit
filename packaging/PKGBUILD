@@ -1,0 +1,26 @@
+# Maintainer: blsphmicwillow
+pkgname=reverse-toolkit
+pkgver=1.1.1
+pkgrel=1
+pkgdesc="Native Rust reverse engineering and security toolkit"
+arch=('x86_64')
+url="https://github.com/blsphmicwillow/reverse-toolkit"
+license=('MIT')
+depends=('gcc-libs' 'glibc' 'libxkbcommon' 'wayland' 'libxcb' 'vulkan-icd-loader' 'fontconfig' 'freetype2' 'alsa-lib' 'pipewire')
+makedepends=('cargo' 'clang' 'cmake')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/$pkgname-$pkgver/app"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo build --release --locked
+}
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+  install -Dm755 app/target/release/reverse-toolkit "$pkgdir/usr/bin/reverse-toolkit"
+  install -Dm644 app/assets/reverse-toolkit.desktop "$pkgdir/usr/share/applications/reverse-toolkit.desktop"
+  install -Dm644 app/assets/icon.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/reverse-toolkit.png"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

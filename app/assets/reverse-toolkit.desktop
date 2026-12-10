@@ -5,3 +5,4 @@ Comment=Catalog of reverse engineering and security tools
 Exec=reverse-toolkit
 Icon=reverse-toolkit
 Categories=Development;Security;
+Terminal=false
