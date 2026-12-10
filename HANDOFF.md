@@ -74,6 +74,9 @@ env RUSTUP_TOOLCHAIN=stable \
 - Disk images: MBR and GPT partition tables, FAT12/16/32 listing with long names and deleted
   entries, ext2/3/4 directory traversal with inode numbers and mtime, and a file timeline
   (`app/src/disk.rs`). NTFS/exFAT and ext deleted-file carving are next.
+- Memory images: raw, crash-dump and ELF-core scanner for PE/ELF modules, nearby paths, process
+  names and high-signal strings (`app/src/mem.rs`). Symbol tables are still needed for a full
+  process/token walk.
 - Existing utilities: CyberChef pipeline, hash cracker, RSA attacks, exploit kit, port scan, web
   discovery, fingerprint, TLS, JWT, hash ID, base/checksum/UUID/PEM/CIDR/epoch, flights, OSINT
   cameras, threat intel, Arch/Kali terminal.
@@ -86,8 +89,7 @@ push, update this file.
 1. DONE: APK `classes.dex` extraction and Smali in the Archive tab.
 2. DONE: MBR/GPT, FAT12/16/32 and ext2/3/4; next add NTFS/exFAT directory passes and deleted-file
    carving.
-3. Memory images: process and module scan from raw dumps (`MZ`/ELF, pool tags, strings), a
-   Volatility/MemProcFS read-side view.
+3. DONE: symbol-free memory module/string scan. Next add a symbol-aware process/registry walk.
 4. Live process/debugger: `/proc` maps, threads, modules, ptrace attach, breakpoints, register and
    memory reads (Frida/x64dbg side).
 5. Fuzzing: mutation corpus runner that spawns a target, detects crashes/timeouts, deduplicates

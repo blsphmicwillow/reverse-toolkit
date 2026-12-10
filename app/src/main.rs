@@ -37,6 +37,7 @@ mod chatimport;
 mod providers;
 mod knowledge;
 mod llm;
+mod mem;
 mod net;
 mod recon;
 mod rfid;
@@ -113,6 +114,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "IaC / cloud misconfig", desc: "Scan Dockerfiles, Compose, Kubernetes, Terraform and GitHub Actions for privileged containers, public storage and wildcard IAM.", group: "Supply chain", key: "iac" },
     Builtin { name: "Host audit", desc: "Endpoint checks: root accounts, SSH policy, wildcard listeners, suspicious processes, cron persistence, SUID binaries, kernel hardening and Docker exposure.", group: "Blue team", key: "host" },
     Builtin { name: "Disk image / filesystem", desc: "MBR and GPT partition tables, FAT12/16/32 directory listing, long names, deleted entries and a file timeline.", group: "Forensics", key: "disk" },
+    Builtin { name: "Memory image", desc: "Raw, crash-dump and ELF-core scanner for PE/ELF modules, process paths and high-signal strings.", group: "Forensics", key: "memory" },
     Builtin { name: "SDR / IQ analyser", desc: "Read cu8, cs8, cs16, cf32 and WAV IQ captures: FFT carriers, occupied bandwidth, spectrum, waterfall and modulation hints.", group: "Hardware", key: "sdr" },
     Builtin { name: "RFID decoder (Proxmark)", desc: "Decode EM4100, HID Wiegand 26/34 and Mifare/DESFire UIDs from raw bits or hex.", group: "Hardware", key: "rfid" },
     Builtin { name: "OSINT location (cameras)", desc: "Reverse geocode and nearby surveillance / ALPR cameras.", group: "OSINT and live data", key: "osint" },
@@ -320,6 +322,7 @@ enum View {
     Rfid,
     Sdr,
     Disk,
+    Memory,
     Coverage,
     Updates,
     Settings,
@@ -392,6 +395,10 @@ struct Toolkit {
     disk_out: Option<Vec<String>>,
     disk_busy: bool,
     _disk_job: Option<Task<()>>,
+    mem_input: String,
+    mem_out: Option<Vec<String>>,
+    mem_busy: bool,
+    _mem_job: Option<Task<()>>,
     crypto_input: String,
     crypto_out: Option<Vec<String>>,
     jwt_input: String,
@@ -590,6 +597,10 @@ impl Toolkit {
             disk_out: None,
             disk_busy: false,
             _disk_job: None,
+            mem_input: String::new(),
+            mem_out: None,
+            mem_busy: false,
+            _mem_job: None,
             crypto_input: String::new(),
             crypto_out: None,
             jwt_input: String::new(),
@@ -738,6 +749,7 @@ impl Toolkit {
             "rfid" => self.go(View::Rfid, cx),
             "sdr" => self.go(View::Sdr, cx),
             "disk" => self.go(View::Disk, cx),
+            "memory" => self.go(View::Memory, cx),
             "term" => {
                 self.term.open();
                 self.term_tick(cx);
@@ -1039,6 +1051,32 @@ impl Toolkit {
         }));
     }
 
+    fn start_mem(&mut self, cx: &mut Context<Self>) {
+        if self.mem_busy {
+            return;
+        }
+        let input = self.mem_input.trim().to_string();
+        if input.is_empty() {
+            self.mem_out = Some(vec!["Enter a memory image path first.".into()]);
+            return cx.notify();
+        }
+        self.mem_busy = true;
+        self.mem_out = Some(vec![format!("Scanning {input}...")]);
+        cx.notify();
+        self._mem_job = Some(cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { mem::scan(std::path::Path::new(&input)) }).await;
+            this.update(cx, |this, cx| {
+                this.mem_busy = false;
+                this.mem_out = Some(match res {
+                    Ok(lines) => lines,
+                    Err(e) => vec![e],
+                });
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn start_crack(&mut self, cx: &mut Context<Self>) {
         let target = self.crack_input.trim().to_string();
         if target.is_empty() {
@@ -1093,6 +1131,7 @@ impl Toolkit {
             View::Rfid => Some(&mut self.rfid_input),
             View::Sdr => Some(&mut self.sdr_input),
             View::Disk => Some(&mut self.disk_input),
+            View::Memory => Some(&mut self.mem_input),
             View::Clippy => Some(&mut self.clippy_input),
             _ => None,
         };
@@ -1139,8 +1178,9 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Rfid) => return self.run_rfid(cx),
             "enter" if matches!(self.view, View::Sdr) => return self.start_sdr(cx),
             "enter" if matches!(self.view, View::Disk) => return self.start_disk(cx),
+            "enter" if matches!(self.view, View::Memory) => return self.start_mem(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Memory | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -2661,6 +2701,32 @@ impl Toolkit {
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("disk-clip", "Disk image", body, cx))).child(mono_block(o))
             })
             .child(div().text_xs().text_color(rgb(th().dim)).child("Read-only: no mount, no writes. NTFS, exFAT and ext directory passes are the next queue item."))
+            .into_any_element()
+    }
+
+    fn render_mem(&self, cx: &mut Context<Self>) -> AnyElement {
+        let run_label = if self.mem_busy { "Scanning..." } else { "Scan (Enter)" };
+        div()
+            .id("memory")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().child(self.back(cx)).child(button("run-mem", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_mem(cx)))))
+            .child(div().text_lg().child("Memory image (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child(
+                "Volatility / MemProcFS style symbol-free pass: raw physical dumps, Windows crash-dump and hibernation headers, and ELF cores. Finds page-aligned PE and ELF modules, nearby module paths, process executable names and high-signal strings.",
+            ))
+            .child(heading("Memory image path - type or Ctrl+V, then Enter"))
+            .child(mono_block(vec![format!("{}|", self.mem_input)]))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: memory.raw   MEMORY.DMP   hiberfil.sys   core.dump"))
+            .when_some(self.mem_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("mem-clip", "Memory image", body, cx))).child(mono_block(o))
+            })
+            .child(div().text_xs().text_color(rgb(th().dim)).child("First 512 MiB are scanned unless the image is smaller. Read-only; no code is executed."))
             .into_any_element()
     }
 
@@ -4537,6 +4603,7 @@ impl Render for Toolkit {
             View::Rfid => self.render_rfid(cx),
             View::Sdr => self.render_sdr(cx),
             View::Disk => self.render_disk(cx),
+            View::Memory => self.render_mem(cx),
             View::PortScan => self.render_scan(cx),
             View::WebDisco => self.render_web(cx),
             View::Fingerprint => self.render_fp(cx),
