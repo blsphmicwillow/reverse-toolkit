@@ -37,6 +37,7 @@ mod functions;
 mod ioc;
 mod claude;
 mod clippy;
+mod cloud;
 mod chatimport;
 mod providers;
 mod knowledge;
@@ -121,6 +122,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "Flights nearby (live)", desc: "Live ADS-B aircraft with a radar scope and world map.", group: "OSINT and live data", key: "flights" },
     Builtin { name: "SBOM / dependency audit", desc: "Build a CycloneDX SBOM from Cargo, npm, pip, Go, Maven, NuGet and OS package manifests, with offline advisory hints.", group: "Supply chain", key: "sbom" },
     Builtin { name: "IaC / cloud misconfig", desc: "Scan Dockerfiles, Compose, Kubernetes, Terraform and GitHub Actions for privileged containers, public storage and wildcard IAM.", group: "Supply chain", key: "iac" },
+    Builtin { name: "Cloud posture", desc: "Offline AWS, GCP, Azure, Kubernetes and Docker credential/config audit plus project key-material scan.", group: "Cloud", key: "cloud" },
     Builtin { name: "Host audit", desc: "Endpoint checks: root accounts, SSH policy, wildcard listeners, suspicious processes, cron persistence, SUID binaries, kernel hardening and Docker exposure.", group: "Blue team", key: "host" },
     Builtin { name: "Sigma rules", desc: "Load Sigma YAML rules and match them against an EVTX timeline.", group: "Blue team", key: "sigma" },
     Builtin { name: "Disk image / filesystem", desc: "MBR and GPT partition tables, FAT12/16/32 directory listing, long names, deleted entries and a file timeline.", group: "Forensics", key: "disk" },
@@ -135,7 +137,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "Symbolic solver", desc: "Bit-vector constraints over u8/u16/u32/u64 with a pure-Rust SAT backend: arithmetic, bitwise, shifts and comparisons.", group: "Exploitation", key: "symbolic" },
 ];
 
-const BUILTIN_GROUPS: &[&str] = &["Analysis", "Encoding and crypto", "Network", "Supply chain", "Blue team", "Forensics", "Mobile", "Hardware", "OSINT and live data", "Exploitation"];
+const BUILTIN_GROUPS: &[&str] = &["Analysis", "Encoding and crypto", "Network", "Supply chain", "Cloud", "Blue team", "Forensics", "Mobile", "Hardware", "OSINT and live data", "Exploitation"];
 
 fn builtin_matches(b: &Builtin, q: &str) -> bool {
     q.is_empty() || b.name.to_lowercase().contains(q) || b.desc.to_lowercase().contains(q) || b.group.to_lowercase().contains(q)
@@ -344,6 +346,7 @@ enum View {
     Sigma,
     CryptoPrim,
     Symbolic,
+    Cloud,
     Coverage,
     Updates,
     Settings,
@@ -444,6 +447,10 @@ struct Toolkit {
     cp_out: Option<Vec<String>>,
     sym_input: String,
     sym_out: Option<Vec<String>>,
+    cloud_input: String,
+    cloud_out: Option<Vec<String>>,
+    cloud_busy: bool,
+    _cloud_job: Option<Task<()>>,
     crypto_input: String,
     crypto_out: Option<Vec<String>>,
     jwt_input: String,
@@ -670,6 +677,10 @@ impl Toolkit {
             cp_out: None,
             sym_input: String::new(),
             sym_out: None,
+            cloud_input: String::new(),
+            cloud_out: None,
+            cloud_busy: false,
+            _cloud_job: None,
             crypto_input: String::new(),
             crypto_out: None,
             jwt_input: String::new(),
@@ -826,6 +837,7 @@ impl Toolkit {
             "sigma" => self.go(View::Sigma, cx),
             "cryptoprim" => self.go(View::CryptoPrim, cx),
             "symbolic" => self.go(View::Symbolic, cx),
+            "cloud" => self.go(View::Cloud, cx),
             "term" => {
                 self.term.open();
                 self.term_tick(cx);
@@ -1289,6 +1301,28 @@ impl Toolkit {
         }));
     }
 
+    fn start_cloud(&mut self, cx: &mut Context<Self>) {
+        if self.cloud_busy {
+            return;
+        }
+        let input = self.cloud_input.trim().to_string();
+        self.cloud_busy = true;
+        self.cloud_out = Some(vec!["Reading cloud configuration...".into()]);
+        cx.notify();
+        self._cloud_job = Some(cx.spawn(async move |this, cx| {
+            let lines = cx.background_executor().spawn(async move {
+                let p = if input.is_empty() { None } else { Some(std::path::PathBuf::from(input)) };
+                cloud::scan(p.as_deref())
+            }).await;
+            this.update(cx, |this, cx| {
+                this.cloud_busy = false;
+                this.cloud_out = Some(lines);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn start_crack(&mut self, cx: &mut Context<Self>) {
         let target = self.crack_input.trim().to_string();
         if target.is_empty() {
@@ -1351,6 +1385,7 @@ impl Toolkit {
             View::Sigma => Some(&mut self.sigma_input),
             View::CryptoPrim => Some(&mut self.cp_input),
             View::Symbolic => Some(&mut self.sym_input),
+            View::Cloud => Some(&mut self.cloud_input),
             View::Clippy => Some(&mut self.clippy_input),
             _ => None,
         };
@@ -1405,8 +1440,9 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Sigma) => return self.start_sigma(cx),
             "enter" if matches!(self.view, View::CryptoPrim) => return self.run_cryptoprim(cx),
             "enter" if matches!(self.view, View::Symbolic) => return self.run_symbolic(cx),
+            "enter" if matches!(self.view, View::Cloud) => return self.start_cloud(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Memory | View::Proc | View::Fuzz | View::Plist | View::WebCheck | View::Sigma | View::CryptoPrim | View::Symbolic | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Memory | View::Proc | View::Fuzz | View::Plist | View::WebCheck | View::Sigma | View::CryptoPrim | View::Symbolic | View::Cloud | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -3153,6 +3189,32 @@ impl Toolkit {
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("sym-clip", "Symbolic model", body, cx))).child(mono_block(o))
             })
             .child(div().text_xs().text_color(rgb(th().dim)).child("One model is returned. Arithmetic wraps at the declared width. Multiplication is capped at 32-bit."))
+            .into_any_element()
+    }
+
+    fn render_cloud(&self, cx: &mut Context<Self>) -> AnyElement {
+        let run_label = if self.cloud_busy { "Auditing..." } else { "Audit (Enter)" };
+        div()
+            .id("cloud")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().child(self.back(cx)).child(button("run-cloud", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_cloud(cx)))))
+            .child(div().text_lg().child("Cloud posture (native, offline)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child(
+                "Prowler / ScoutSuite / Trivy style local audit: AWS shared credentials, GCP ADC, Azure profiles, Kubernetes kubeconfigs and Docker auth, file-permission findings and a project scan for exposed key material. Secrets are never printed.",
+            ))
+            .child(heading("Optional project path for a key-material scan - then Enter (empty audits the home profiles)"))
+            .child(mono_block(vec![format!("{}|", self.cloud_input)]))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: (empty)   /path/to/repo   ~/.kube   ~/.aws"))
+            .when_some(self.cloud_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("cloud-clip", "Cloud posture", body, cx))).child(mono_block(o))
+            })
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Read-only. No cloud API calls; live posture checks need credentials and are the next step."))
             .into_any_element()
     }
 
@@ -5052,6 +5114,7 @@ impl Render for Toolkit {
             View::Sigma => self.render_sigma(cx),
             View::CryptoPrim => self.render_cryptoprim(cx),
             View::Symbolic => self.render_symbolic(cx),
+            View::Cloud => self.render_cloud(cx),
             View::PortScan => self.render_scan(cx),
             View::WebDisco => self.render_web(cx),
             View::Fingerprint => self.render_fp(cx),
