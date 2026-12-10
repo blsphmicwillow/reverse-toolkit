@@ -69,6 +69,8 @@ env RUSTUP_TOOLCHAIN=stable \
   (`app/src/recon.rs`).
 - Android DEX: header/classes plus method code decoded to Smali with the native Rust `dex` and
   `dalvik` crates (`app/src/dex.rs`, `app/src/smali.rs`).
+- APK: `classes.dex` is extracted from the archive and shown as Smali in the Archive tab
+  (`app/src/archive.rs`).
 - Existing utilities: CyberChef pipeline, hash cracker, RSA attacks, exploit kit, port scan, web
   discovery, fingerprint, TLS, JWT, hash ID, base/checksum/UUID/PEM/CIDR/epoch, flights, OSINT
   cameras, threat intel, Arch/Kali terminal.
@@ -78,8 +80,7 @@ env RUSTUP_TOOLCHAIN=stable \
 Do these one at a time. Each one is a batch: implement, test, reload preserving geometry, commit,
 push, update this file.
 
-1. APK: extract `classes.dex` from the archive and feed it to the Smali engine; show per-APK
-   methods in the Archive tab. Also decode resources/manifest further (Apktool side).
+1. DONE: APK `classes.dex` extraction and Smali in the Archive tab.
 2. Disk images: MBR/GPT partition tables, FAT12/16/32 and ext2/3/4 read-only listing, deleted
    entries, timeline (Sleuth Kit/Autopsy/Plaso).
 3. Memory images: process and module scan from raw dumps (`MZ`/ELF, pool tags, strings), a

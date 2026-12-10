@@ -156,6 +156,19 @@ pub fn deep(data: &[u8], a: &Archive) -> Vec<(String, Vec<String>)> {
             Err(err) => vec![err],
         };
         out.push((format!("{} (DEX inside archive)", e.name), lines));
+        if let Ok(info) = extract(data, e).and_then(|b| crate::dex::parse(&b, 2000)) {
+            if !info.smali.is_empty() {
+                let mut smali = Vec::new();
+                for m in info.smali.iter().take(160) {
+                    smali.push(format!("{}->{}{}", m.class, m.name, m.proto));
+                    smali.extend(m.lines.iter().take(80).map(|l| format!("  {l}")));
+                }
+                if info.smali.len() > 160 {
+                    smali.push(format!("... {} more methods", info.smali.len() - 160));
+                }
+                out.push((format!("{} (Smali)", e.name), smali));
+            }
+        }
     }
     // Java: manifest + main class + class count
     if let Some(e) = find(a, "META-INF/MANIFEST.MF") {
@@ -320,5 +333,24 @@ mod tests {
     #[test]
     fn rejects_non_zip() {
         assert!(parse(b"\x7fELF not a zip", 10).is_err());
+    }
+}
+
+#[cfg(test)]
+mod apk_tests {
+    /// RT_APK=/path/to/app.apk cargo test -- --ignored apk_sample --nocapture
+    #[test]
+    #[ignore]
+    fn apk_sample() {
+        let Ok(p) = std::env::var("RT_APK") else { return };
+        let data = std::fs::read(p).expect("read apk");
+        let a = super::parse(&data, 1000).expect("parse apk");
+        println!("kind={} entries={} notes={:?}", a.kind, a.total, a.notes);
+        for (title, lines) in super::deep(&data, &a) {
+            println!("--- {title} ({} lines)", lines.len());
+            for line in lines.iter().take(8) {
+                println!("  {line}");
+            }
+        }
     }
 }
