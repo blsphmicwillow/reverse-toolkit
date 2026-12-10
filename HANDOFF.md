@@ -81,7 +81,8 @@ env RUSTUP_TOOLCHAIN=stable \
   size/mtime and free-inode noise filtered. exFAT directory sets and NTFS MFT records
   (`$FILE_NAME` paths, sizes, timestamps, deleted records) are also listed. NTFS MFT is read
   with a `$MFT` runlist pass, so fragmented MFT layouts are followed. `image | /inner/path`
-  extracts a file from FAT, ext, exFAT or NTFS with a hex and text preview.
+  extracts a file from FAT, ext, exFAT or NTFS with a hex and text preview; `inode:N` recovers
+  an ext unlinked inode and `path:stream` extracts a named NTFS alternate data stream.
 - Memory images: raw, crash-dump and ELF-core scanner for PE/ELF modules, nearby paths, process
   names and high-signal strings (`app/src/mem.rs`). Symbol tables are still needed for a full
   process/token walk.
@@ -123,8 +124,8 @@ Do these one at a time. Each one is a batch: implement, test, reload preserving 
 push, update this file.
 
 1. DONE: APK `classes.dex` extraction and Smali in the Archive tab.
-2. DONE: MBR/GPT, FAT12/16/32, ext2/3/4, ext deleted inodes, exFAT and NTFS MFT listing. Next
-   add resident/non-resident file data extraction and alternate data streams.
+2. DONE: MBR/GPT, FAT12/16/32, ext2/3/4, ext deleted inodes, exFAT and NTFS MFT listing,
+   resident/non-resident extraction, ext `inode:N` recovery and NTFS named streams.
 3. DONE: symbol-free memory module/string scan. Next add a symbol-aware process/registry walk.
 4. DONE: /proc inspector and read-only ptrace register/stack capture. Next add breakpoints and
    single-step.
