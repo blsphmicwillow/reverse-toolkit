@@ -125,7 +125,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "SBOM / dependency audit", desc: "Build a CycloneDX SBOM from Cargo, npm, pip, Go, Maven, NuGet and OS package manifests, with offline advisory hints.", group: "Supply chain", key: "sbom" },
     Builtin { name: "IaC / cloud misconfig", desc: "Scan Dockerfiles, Compose, Kubernetes, Terraform and GitHub Actions for privileged containers, public storage and wildcard IAM.", group: "Supply chain", key: "iac" },
     Builtin { name: "Cloud posture", desc: "AWS/GCP/Azure/Kubernetes/Docker audit, live identity, S3 encryption and public-access, IAM policy, EC2/NSG exposure and storage posture.", group: "Cloud", key: "cloud" },
-    Builtin { name: "Host audit", desc: "Endpoint checks: root accounts, SSH policy, wildcard listeners, suspicious processes, cron persistence, SUID binaries, kernel hardening and Docker exposure.", group: "Blue team", key: "host" },
+    Builtin { name: "Host audit", desc: "Endpoint checks: accounts, SSH keys/policy, sudoers, preload, systemd units, listeners, processes, cron, SUID, kernel and Docker.", group: "Blue team", key: "host" },
     Builtin { name: "Sigma rules", desc: "Load Sigma YAML rules and match them against an EVTX timeline.", group: "Blue team", key: "sigma" },
     Builtin { name: "Disk image / filesystem", desc: "MBR and GPT partition tables, FAT12/16/32 directory listing, long names, deleted entries and a file timeline.", group: "Forensics", key: "disk" },
     Builtin { name: "Memory image", desc: "Raw, crash-dump and ELF-core scanner for PE/ELF modules, registry hives, autoruns and high-signal strings.", group: "Forensics", key: "memory" },
@@ -3648,7 +3648,7 @@ impl Toolkit {
             .child(div().flex().gap_2().child(self.back(cx)).child(button("ha-run", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_hostaudit(cx)))))
             .child(div().text_lg().child("Host audit (native)"))
             .child(div().text_sm().text_color(rgb(th().muted)).child(
-                "Osquery / Wazuh / Falco / CrowdSec style local checks: root-equivalent accounts, SSH policy, wildcard listeners, suspicious process command lines, cron persistence, SUID/SGID binaries, kernel hardening and Docker exposure. Reads /etc, /proc and process metadata directly.",
+                "Osquery / Wazuh / Falco / CrowdSec style local checks: root-equivalent accounts, SSH policy and authorized-key permissions, NOPASSWD sudoers, global LD_PRELOAD, writable-path systemd units, wildcard listeners, suspicious process command lines, cron persistence, SUID/SGID binaries, kernel hardening and Docker exposure. Reads /etc, /proc and process metadata directly.",
             ))
             .when_some(self.ha_out.clone(), |d, o| {
                 let body = o.join("\n");

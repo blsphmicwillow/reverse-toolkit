@@ -63,8 +63,9 @@ env RUSTUP_TOOLCHAIN=stable \
 - EVTX: events, timeline, high-signal detections (`app/src/evtx.rs`).
 - Supply chain: SBOM/CycloneDX from 13 manifest families plus offline advisories; IaC scanner for
   Dockerfile, Compose, Kubernetes, Terraform, GitHub Actions (`app/src/supply.rs`).
-- Host audit: accounts, SSH, listeners, processes, cron, SUID, kernel hardening, Docker
-  (`app/src/hostaudit.rs`).
+- Host audit: accounts, SSH policy and authorized-key permissions, NOPASSWD sudoers, global
+  LD_PRELOAD, writable-path systemd units, listeners, processes, cron, SUID, kernel hardening
+  and Docker (`app/src/hostaudit.rs`).
 - SDR: cu8/cs8/cs16/cf32/WAV IQ, FFT, carriers, occupied bandwidth, spectrum, waterfall,
   modulation hints (`app/src/sdr.rs`).
 - RFID: EM4100, Wiegand 26/34, Mifare UID (`app/src/rfid.rs`).

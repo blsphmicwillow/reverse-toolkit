@@ -56,6 +56,34 @@ pub fn scan() -> Report {
     let ssh_port = ssh.get("port").cloned().unwrap_or_else(|| "22".into());
     info.insert("ssh", format!("port {ssh_port}  root={}  password={}", ssh.get("permitrootlogin").map(String::as_str).unwrap_or("default"), ssh.get("passwordauthentication").map(String::as_str).unwrap_or("default")));
 
+    let (keys, key_files, key_paths) = authorized_keys();
+    for (path, reason) in &key_paths {
+        findings.push(Finding { sev: "HIGH", category: "ssh", detail: format!("{path}: {reason}") });
+    }
+    info.insert("keys", format!("{keys} authorized keys in {key_files} files"));
+
+    let preload = ld_preload();
+    for p in &preload {
+        findings.push(Finding { sev: "HIGH", category: "persistence", detail: format!("global preload: {p}") });
+    }
+    info.insert("preload", if preload.is_empty() { "none".into() } else { format!("{} global entries", preload.len()) });
+
+    let sudo = sudoers();
+    let mut sudo_high = 0;
+    for (file, line, high) in &sudo {
+        if *high {
+            sudo_high += 1;
+        }
+        findings.push(Finding { sev: if *high { "HIGH" } else { "MED" }, category: "privesc", detail: format!("{file}: {line}") });
+    }
+    info.insert("sudo", format!("{} NOPASSWD rules ({sudo_high} full) ", sudo.len()));
+
+    let units = systemd_units();
+    for (unit, exec) in &units {
+        findings.push(Finding { sev: "HIGH", category: "persistence", detail: format!("{unit}: writable ExecStart {exec}") });
+    }
+    info.insert("units", format!("{} writable-path units", units.len()));
+
     let listeners = listeners();
     let sensitive = [21u16, 22, 23, 25, 445, 1433, 3306, 3389, 5432, 5900, 6379, 9200, 11211];
     for (proto, addr, port) in &listeners {
@@ -112,6 +140,10 @@ pub fn scan() -> Report {
     lines.push(format!("Processes   {}", info["processes"]));
     lines.push(format!("SUID/SGID   {}", info["suid"]));
     lines.push(format!("Shadow      {}", info["shadow"]));
+    lines.push(format!("SSH keys    {}", info["keys"]));
+    lines.push(format!("Preload     {}", info["preload"]));
+    lines.push(format!("Sudoers     {}", info["sudo"]));
+    lines.push(format!("Units       {}", info["units"]));
     lines.push(String::new());
     lines.push(format!("Findings ({})", findings.len()));
     if findings.is_empty() {
@@ -139,6 +171,114 @@ pub fn scan() -> Report {
     lines.push(String::new());
     lines.push("Local checks only: /etc, /proc and running process metadata. No agent, no shell commands, no network.".into());
     Report { lines, findings }
+}
+
+fn authorized_keys() -> (usize, usize, Vec<(String, String)>) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut files = vec![Path::new("/root/.ssh/authorized_keys").to_path_buf()];
+    if let Ok(rd) = fs::read_dir("/home") {
+        for e in rd.flatten() {
+            files.push(e.path().join(".ssh/authorized_keys"));
+        }
+    }
+    let mut count = 0usize;
+    let mut issues = Vec::new();
+    let mut seen = 0usize;
+    for p in files {
+        let Ok(text) = fs::read_to_string(&p) else { continue };
+        seen += 1;
+        count += text.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')).count();
+        if let Ok(m) = fs::metadata(&p) {
+            if m.permissions().mode() & 0o022 != 0 {
+                issues.push((p.display().to_string(), "authorized_keys is group/world writable".into()));
+            }
+        }
+        if let Some(dir) = p.parent() {
+            if let Ok(m) = fs::metadata(dir) {
+                if m.permissions().mode() & 0o022 != 0 {
+                    issues.push((dir.display().to_string(), ".ssh directory is group/world writable".into()));
+                }
+            }
+        }
+    }
+    (count, seen, issues.into_iter().take(20).collect())
+}
+
+fn ld_preload() -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(text) = fs::read_to_string("/etc/ld.so.preload") {
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            out.push(format!("/etc/ld.so.preload -> {line}"));
+        }
+    }
+    if let Ok(text) = fs::read_to_string("/etc/environment") {
+        for line in text.lines().map(str::trim) {
+            if let Some(rest) = line.strip_prefix("LD_PRELOAD=") {
+                let v = rest.trim_matches(['"', '\'']);
+                if !v.is_empty() {
+                    out.push(format!("/etc/environment LD_PRELOAD={v}"));
+                }
+            }
+        }
+    }
+    out.into_iter().take(20).collect()
+}
+
+fn sudoers() -> Vec<(String, String, bool)> {
+    let mut files = vec![Path::new("/etc/sudoers").to_path_buf()];
+    if let Ok(rd) = fs::read_dir("/etc/sudoers.d") {
+        for e in rd.flatten() {
+            if e.path().is_file() {
+                files.push(e.path());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for f in files {
+        let Ok(text) = fs::read_to_string(&f) else { continue };
+        sudo_lines(&f.display().to_string(), &text, &mut out);
+        if out.len() >= 40 {
+            break;
+        }
+    }
+    out
+}
+
+fn sudo_lines(file: &str, text: &str, out: &mut Vec<(String, String, bool)>) {
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') || line.starts_with("Defaults") {
+            continue;
+        }
+        if line.to_ascii_uppercase().contains("NOPASSWD") {
+            let upper = line.to_ascii_uppercase();
+            let high = upper.contains("NOPASSWD: ALL") && (upper.starts_with("ALL") || upper.contains("ALL="));
+            out.push((file.to_string(), line.chars().take(200).collect(), high));
+            if out.len() >= 40 {
+                return;
+            }
+        }
+    }
+}
+
+fn systemd_units() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let Ok(rd) = fs::read_dir("/etc/systemd/system") else { return out };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().map(|x| x == "service").unwrap_or(false) {
+            let Ok(text) = fs::read_to_string(&p) else { continue };
+            for line in text.lines().map(str::trim) {
+                if let Some(rest) = line.strip_prefix("ExecStart=") {
+                    let cmd = rest.trim_start_matches('-').trim();
+                    if ["/tmp/", "/var/tmp/", "/dev/shm/", "/home/"].iter().any(|pre| cmd.starts_with(pre)) {
+                        out.push((p.file_name().unwrap_or_default().to_string_lossy().to_string(), cmd.chars().take(200).collect()));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out.into_iter().take(40).collect()
 }
 
 fn sev_rank(s: &str) -> u8 {
@@ -493,6 +633,18 @@ mod tests {
         assert_eq!(parse_proc_addr("0100007F"), "127.0.0.1");
         assert_eq!(parse_proc_addr("00000000"), "0.0.0.0");
         assert_eq!(parse_proc_addr("00000000000000000000000000000000"), "::");
+    }
+
+    #[test]
+    fn sudoers_and_preload_parsers() {
+        let mut out = Vec::new();
+        sudo_lines("/etc/sudoers.test", "root ALL=(ALL:ALL) NOPASSWD: ALL\n%sudo ALL=(ALL) NOPASSWD: /bin/systemctl\n# comment\n", &mut out);
+        assert_eq!(out.len(), 2);
+        assert!(out[0].2);
+        assert!(!out[1].2);
+        assert!(sudoers().len() < 1000);
+        let _ = ld_preload();
+        let _ = systemd_units();
     }
 
     #[test]
