@@ -77,9 +77,10 @@ env RUSTUP_TOOLCHAIN=stable \
   common opcodes (constants, moves, fields, calls, arithmetic, branches by label, arrays,
   returns) and a method-level xref table for `.dex` and APK entries; control flow is not yet
   structured into blocks.
-- APK: `classes.dex` is extracted and shown as Smali/Java in the Archive tab. The v2/v3 APK
-  Signing Block reader lists signer certificates, checks the 1 MiB chunked content digest and
-  verifies RSA PKCS#1/PSS signatures (`app/src/apksign.rs`).
+- APK: `classes.dex` is extracted and shown as Smali/Java in the Archive tab. The v2/v3/v3.1
+  APK Signing Block reader lists signer certificates and SDK ranges, checks the 1 MiB chunked
+  content digest and verifies RSA PKCS#1/PSS plus ECDSA P-256 SHA-256 signatures
+  (`app/src/apksign.rs`). Validated against a real v3.1 + v2 signed APK.
 - Disk images: MBR and GPT partition tables, FAT12/16/32 listing with long names and deleted
   entries, ext2/3/4 directory traversal with inode numbers and mtime, and a file timeline
   (`app/src/disk.rs`). Deleted ext directory entries and unlinked inodes are listed with
@@ -177,7 +178,8 @@ The original list is complete. Continue with these, one per batch:
 
 1. Java control flow: structure if/else and loops from the DEX CFG. The current view is linear
    with labels, not structured blocks.
-2. APK: v3-only signer parsing and ECDSA/DSA signature verification. v2 RSA is verified.
+2. APK: ECDSA P-256 SHA-256 is verified and v3/v3.1 blocks are parsed. ECDSA SHA-512 and DSA
+   verification remain.
 3. Process: DWARF/PE function names for stack frames and thread-aware backtraces. Module offsets
    and ELF symbols are in place.
 4. Registry: transaction log replay (LOG1/LOG2), big-data value vectors, security descriptors.

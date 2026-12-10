@@ -1,6 +1,7 @@
-//! Native APK Signature Scheme v2 signer reader: locates the APK Signing Block, extracts v2
-//! signer certificates, algorithms, content digests and RSA signatures, and checks the chunked
-//! APK digest. This is the apksigner / MobSF signing summary without a Java toolchain.
+//! Native APK Signature Scheme v2/v3 reader: locates the APK Signing Block, extracts signer
+//! certificates, SDK ranges, algorithms and content digests, and verifies RSA or ECDSA P-256
+//! signatures plus the chunked APK digest. This is the apksigner / MobSF signing summary
+//! without a Java toolchain.
 
 use rsa::pkcs8::DecodePublicKey;
 use sha2::{Digest, Sha256, Sha512};
@@ -10,9 +11,6 @@ const V3_ID: u32 = 0xf053_68c0;
 const V31_ID: u32 = 0x1b93_ad61;
 const CHUNK: usize = 1 << 20;
 
-fn le16(d: &[u8], o: usize) -> u16 {
-    d.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]])).unwrap_or(0)
-}
 fn le32(d: &[u8], o: usize) -> u32 {
     d.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(0)
 }
@@ -136,33 +134,113 @@ fn signing_block(data: &[u8]) -> Option<Block<'_>> {
 fn verify_signature(alg: u32, pubkey_der: &[u8], signed: &[u8], sig: &[u8]) -> &'static str {
     use rsa::pkcs1v15;
     use rsa::signature::Verifier;
-    let Ok(pk) = rsa::RsaPublicKey::from_public_key_der(pubkey_der) else { return "no RSA public key" };
     match alg {
-        0x0103 | 0x0104 => {
-            let ok = if alg == 0x0103 {
-                let Ok(s) = pkcs1v15::Signature::try_from(sig) else { return "bad signature length" };
-                pkcs1v15::VerifyingKey::<Sha256>::new(pk).verify(signed, &s).is_ok()
-            } else {
-                let Ok(s) = pkcs1v15::Signature::try_from(sig) else { return "bad signature length" };
-                pkcs1v15::VerifyingKey::<Sha512>::new(pk).verify(signed, &s).is_ok()
-            };
-            if ok { "valid" } else { "INVALID" }
+        0x0103 | 0x0104 | 0x0101 | 0x0102 => {
+            let Ok(pk) = rsa::RsaPublicKey::from_public_key_der(pubkey_der) else { return "no RSA public key" };
+            match alg {
+                0x0103 | 0x0104 => {
+                    let ok = if alg == 0x0103 {
+                        let Ok(s) = pkcs1v15::Signature::try_from(sig) else { return "bad signature length" };
+                        pkcs1v15::VerifyingKey::<Sha256>::new(pk).verify(signed, &s).is_ok()
+                    } else {
+                        let Ok(s) = pkcs1v15::Signature::try_from(sig) else { return "bad signature length" };
+                        pkcs1v15::VerifyingKey::<Sha512>::new(pk).verify(signed, &s).is_ok()
+                    };
+                    if ok { "valid" } else { "INVALID" }
+                }
+                _ => {
+                    use rsa::pss;
+                    let ok = if alg == 0x0101 {
+                        let Ok(s) = pss::Signature::try_from(sig) else { return "bad signature length" };
+                        pss::VerifyingKey::<Sha256>::new_with_salt_len(pk, 32).verify(signed, &s).is_ok()
+                    } else {
+                        let Ok(s) = pss::Signature::try_from(sig) else { return "bad signature length" };
+                        pss::VerifyingKey::<Sha512>::new_with_salt_len(pk, 64).verify(signed, &s).is_ok()
+                    };
+                    if ok { "valid" } else { "INVALID" }
+                }
+            }
         }
-        0x0101 | 0x0102 => {
-            use rsa::pss;
-            let ok = if alg == 0x0101 {
-                let Ok(s) = pss::Signature::try_from(sig) else { return "bad signature length" };
-                pss::VerifyingKey::<Sha256>::new_with_salt_len(pk, 32).verify(signed, &s).is_ok()
-            } else {
-                let Ok(s) = pss::Signature::try_from(sig) else { return "bad signature length" };
-                pss::VerifyingKey::<Sha512>::new_with_salt_len(pk, 64).verify(signed, &s).is_ok()
-            };
-            if ok { "valid" } else { "INVALID" }
+        0x0201 => {
+            use p256::ecdsa::signature::Verifier;
+            use p256::pkcs8::DecodePublicKey;
+            let Ok(vk) = p256::ecdsa::VerifyingKey::from_public_key_der(pubkey_der) else { return "no ECDSA P-256 key" };
+            let Ok(sig) = p256::ecdsa::Signature::from_der(sig) else { return "bad ECDSA DER signature" };
+            if vk.verify(signed, &sig).is_ok() { "valid" } else { "INVALID" }
         }
-        0x0201 | 0x0202 => "ECDSA (not verified in this build)",
+        0x0202 => "ECDSA P-256 SHA-512 (not verified in this build)",
         0x0301 => "DSA (not verified in this build)",
         _ => "unknown algorithm",
     }
+}
+
+fn report_scheme(value: &[u8], v3: bool, data: &[u8], block: &Block, lines: &mut Vec<String>) -> usize {
+    let mut p = 0usize;
+    let Some(signers) = lp(value, &mut p) else {
+        lines.push("  block is truncated".into());
+        return 0;
+    };
+    let signers = lp_seq(signers);
+    lines.push(format!("  signers     {}", signers.len()));
+    let s1 = &data[..block.start];
+    let s2 = &data[block.cd..block.eocd];
+    let mut eocd = data[block.eocd..].to_vec();
+    if eocd.len() >= 20 {
+        eocd[16..20].copy_from_slice(&(block.start as u32).to_le_bytes());
+    }
+    let sections = [s1, s2, &eocd[..]];
+    for (i, signer) in signers.iter().enumerate().take(8) {
+        let mut sp = 0usize;
+        let Some(signed) = lp(signer, &mut sp) else { continue };
+        let (min_sdk, max_sdk) = if v3 {
+            let min = le32(signed, 0);
+            let _ = min;
+            let min = le32(signer, sp);
+            let max = le32(signer, sp + 4);
+            sp += 8;
+            (min, max)
+        } else {
+            (0, 0)
+        };
+        let Some(sigs) = lp(signer, &mut sp) else { continue };
+        let Some(pubkey) = lp(signer, &mut sp) else { continue };
+        lines.push(String::new());
+        if v3 {
+            lines.push(format!("Signer {} (v3)  SDK {min_sdk}..{max_sdk}", i + 1));
+        } else {
+            lines.push(format!("Signer {}", i + 1));
+        }
+        let mut q = 0usize;
+        let Some(digests) = lp(signed, &mut q) else { continue };
+        let Some(certs) = lp(signed, &mut q) else { continue };
+        if v3 {
+            q = q.saturating_add(8);
+        }
+        for rec in lp_seq(digests).iter().take(4) {
+            let alg = le32(rec, 0);
+            let mut rp = 4usize;
+            let Some(want) = lp(rec, &mut rp) else { continue };
+            let computed = if is_sha512(alg) { chunked_digest::<Sha512>(&sections) } else { chunked_digest::<Sha256>(&sections) };
+            let state = if computed == want { "match" } else { "MISMATCH" };
+            lines.push(format!("  digest      {}: {state} ({})", if is_sha512(alg) { "SHA-512" } else { "SHA-256" }, hex(&want).chars().take(32).collect::<String>()));
+        }
+        let certs = lp_seq(certs);
+        lines.push(format!("  certificates {}", certs.len()));
+        for der in certs.iter().take(4) {
+            let summary = match crate::tlsinspect::parse_cert(der) {
+                Some(c) => format!("{}  {} bits  {}", c.subject.trim(), c.key_bits, c.not_after.1),
+                None => format!("{} bytes (X.509 did not parse)", der.len()),
+            };
+            lines.push(format!("    cert      {summary}"));
+        }
+        for rec in lp_seq(sigs).iter().take(4) {
+            let alg = le32(rec, 0);
+            let mut rp = 4usize;
+            let Some(sig) = lp(rec, &mut rp) else { continue };
+            lines.push(format!("  signature   {}: {}", alg_name(alg), verify_signature(alg, pubkey, signed, sig)));
+        }
+    }
+    signers.len()
 }
 
 pub fn scan(data: &[u8]) -> Vec<String> {
@@ -175,72 +253,21 @@ pub fn scan(data: &[u8]) -> Vec<String> {
     let mut lines = vec![format!("APK Signing Block  {} bytes at {:#x}, central directory {:#x}", block.cd - block.start, block.start, block.cd)];
     let v2 = block.pairs.iter().find(|(id, _)| *id == V2_ID);
     let v3 = block.pairs.iter().find(|(id, _)| matches!(*id, V3_ID | V31_ID));
-    if v3.is_some() {
-        lines.push("Scheme       v2 + v3 block present (v2 signer parsed below)".into());
-    } else if v2.is_some() {
-        lines.push("Scheme       v2".into());
+    let mut total = 0usize;
+    if let Some((id, value)) = v3 {
+        lines.push(format!("Scheme       v3{}", if *id == V31_ID { ".1" } else { "" }));
+        total += report_scheme(value, true, data, &block, &mut lines);
     }
-    let Some((_, value)) = v2 else {
-        if v3.is_some() {
-            lines.push("v3-only signing block: certificate parsing for v3 is not expanded yet.".into());
-        }
-        return lines;
-    };
-    let mut p = 0usize;
-    let Some(signers) = lp(value, &mut p) else {
-        lines.push("v2 block is truncated.".into());
-        return lines;
-    };
-    let signers = lp_seq(signers);
-    lines.push(format!("Signers      {}", signers.len()));
-    // Digest sections, computed once outside the per-signer loop.
-    let mut eocd = data[block.eocd..].to_vec();
-    if eocd.len() >= 20 {
-        eocd[16..20].copy_from_slice(&(block.start as u32).to_le_bytes());
-    }
-    let s1 = &data[..block.start];
-    let s2 = &data[block.cd..block.eocd];
-    let s3 = &eocd[..];
-    for (i, signer) in signers.iter().enumerate().take(8) {
-        let mut sp = 0usize;
-        let Some(signed) = lp(signer, &mut sp) else { continue };
-        let Some(sigs) = lp(signer, &mut sp) else { continue };
-        let Some(pubkey) = lp(signer, &mut sp) else { continue };
+    if let Some((_, value)) = v2 {
         lines.push(String::new());
-        lines.push(format!("Signer {}", i + 1));
-        let mut q = 0usize;
-        if let Some(digests) = lp(signed, &mut q) {
-            for rec in lp_seq(digests).iter().take(4) {
-                let alg = le32(rec, 0);
-                let mut rp = 4usize;
-                let Some(want) = lp(rec, &mut rp) else { continue };
-                let computed = if is_sha512(alg) { chunked_digest::<Sha512>(&[s1, s2, s3]) } else { chunked_digest::<Sha256>(&[s1, s2, s3]) };
-                let state = if computed == want { "match" } else { "MISMATCH" };
-                lines.push(format!("  digest      {}: {state} ({})", if is_sha512(alg) { "SHA-512" } else { "SHA-256" }, hex(&want).chars().take(32).collect::<String>()));
-            }
-        }
-        let mut z = 0usize;
-        let certs = lp(signed, &mut z).and_then(|_| lp(signed, &mut z));
-        if let Some(certs) = certs {
-            let certs = lp_seq(certs);
-            lines.push(format!("  certificates {}", certs.len()));
-            for der in certs.iter().take(4) {
-                let summary = match crate::tlsinspect::parse_cert(der) {
-                    Some(c) => format!("{}  {} bits  {}", c.subject.trim(), c.key_bits, c.not_after.1),
-                    None => format!("{} bytes (X.509 did not parse)", der.len()),
-                };
-                lines.push(format!("    cert      {summary}"));
-            }
-        }
-        for rec in lp_seq(sigs).iter().take(4) {
-            let alg = le32(rec, 0);
-            let mut rp = 4usize;
-            let Some(sig) = lp(rec, &mut rp) else { continue };
-            lines.push(format!("  signature   {}: {}", alg_name(alg), verify_signature(alg, pubkey, signed, sig)));
-        }
+        lines.push("Scheme       v2".into());
+        total += report_scheme(value, false, data, &block, &mut lines);
+    }
+    if total == 0 {
+        lines.push("No v2/v3 signer records were readable (v1-only or a truncated block).".into());
     }
     lines.push(String::new());
-    lines.push("Read-only v2 analysis. The digest covers the ZIP entries, central directory and patched EOCD in 1 MiB chunks. ECDSA/DSA signatures are reported without verification in this build.".into());
+    lines.push("Read-only APK Signature Scheme analysis. Digests cover the ZIP entries, central directory and patched EOCD in 1 MiB chunks. RSA PKCS#1/PSS and ECDSA P-256 SHA-256 are verified; SHA-512 ECDSA and DSA are reported only.".into());
     lines
 }
 
@@ -256,6 +283,17 @@ mod tests {
         assert_eq!(a, same);
         assert_ne!(a, b);
         assert_eq!(a.len(), 32);
+    }
+
+    #[test]
+    fn ecdsa_p256_signature() {
+        use p256::ecdsa::signature::Signer;
+        use p256::pkcs8::EncodePublicKey;
+        let sk = p256::ecdsa::SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+        let sig: p256::ecdsa::Signature = sk.sign(b"signed-data");
+        let der = sk.verifying_key().to_public_key_der().unwrap();
+        assert_eq!(verify_signature(0x0201, der.as_bytes(), b"signed-data", sig.to_der().as_bytes()), "valid");
+        assert_eq!(verify_signature(0x0201, der.as_bytes(), b"other", sig.to_der().as_bytes()), "INVALID");
     }
 
     #[test]
