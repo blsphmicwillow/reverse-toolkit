@@ -129,7 +129,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "Disk image / filesystem", desc: "MBR and GPT partition tables, FAT12/16/32 directory listing, long names, deleted entries and a file timeline.", group: "Forensics", key: "disk" },
     Builtin { name: "Memory image", desc: "Raw, crash-dump and ELF-core scanner for PE/ELF modules, process paths and high-signal strings.", group: "Forensics", key: "memory" },
     Builtin { name: "Process / debugger", desc: "Live /proc process list, maps, threads, fds and sockets; read-only ptrace attach with registers, RIP and stack.", group: "Forensics", key: "proc" },
-    Builtin { name: "Plist / iOS backup", desc: "XML and binary plists, key rendering, Manifest.db inventory and MVT-style suspicious paths.", group: "Mobile", key: "plist" },
+    Builtin { name: "Plist / iOS backup", desc: "XML/binary plists, Manifest.db inventory, encryption/passcode/keybag metadata and MVT-style indicators.", group: "Mobile", key: "plist" },
     Builtin { name: "SDR / IQ analyser", desc: "Read cu8, cs8, cs16, cf32 and WAV IQ captures: FFT carriers, occupied bandwidth, spectrum, waterfall and modulation hints.", group: "Hardware", key: "sdr" },
     Builtin { name: "RFID decoder (Proxmark)", desc: "Decode EM4100, HID Wiegand 26/34 and Mifare/DESFire UIDs from raw bits or hex.", group: "Hardware", key: "rfid" },
     Builtin { name: "OSINT location (cameras)", desc: "Reverse geocode and nearby surveillance / ALPR cameras.", group: "OSINT and live data", key: "osint" },
@@ -3393,7 +3393,7 @@ impl Toolkit {
             .child(div().flex().gap_2().child(self.back(cx)).child(button("run-plist", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_plist(cx)))))
             .child(div().text_lg().child("Plist / iOS backup (native)"))
             .child(div().text_sm().text_color(rgb(th().muted)).child(
-                "libimobiledevice / MVT read side: XML and binary property lists, key/value rendering, a Manifest.db inventory of domains and paths, and MVT-style indicators for profiles, SMS, keychain, jailbreak tooling and suspicious app domains.",
+                "libimobiledevice / MVT read side: XML and binary property lists, key/value rendering, a Manifest.db inventory of domains and paths, backup encryption/passcode/keybag metadata from Manifest.plist and Status.plist, and MVT-style indicators for profiles, SMS, keychain, jailbreak tooling, tunnels and suspicious app domains.",
             ))
             .child(heading("Plist, Manifest.db or backup directory - type or Ctrl+V, then Enter"))
             .child(mono_block(vec![format!("{}|", self.plist_input)]))

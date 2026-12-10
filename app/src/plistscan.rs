@@ -43,11 +43,20 @@ fn scan_dir(dir: &Path) -> Result<Vec<String>, String> {
     let manifest = dir.join("Manifest.db");
     if manifest.is_file() {
         let mut out = backup_db(&manifest)?;
-        for name in ["Manifest.plist", "Info.plist"] {
+        for name in ["Manifest.plist", "Status.plist", "Info.plist"] {
             let p = dir.join(name);
             if p.is_file() {
                 if let Ok(data) = std::fs::read(&p) {
                     if let Ok(v) = Value::from_reader(std::io::Cursor::new(data)) {
+                        if name == "Manifest.plist" {
+                            out.push(String::new());
+                            out.push("Backup metadata".into());
+                            out.extend(backup_metadata(&v));
+                        } else if name == "Status.plist" {
+                            out.push(String::new());
+                            out.push("Backup status".into());
+                            out.extend(status_metadata(&v));
+                        }
                         out.push(String::new());
                         out.push(format!("{name}"));
                         let mut body = Vec::new();
@@ -106,7 +115,7 @@ fn backup_db(path: &Path) -> Result<Vec<String>, String> {
     for (domain, rel, flags) in &rows {
         *domains.entry(domain.clone()).or_default() += 1;
         let low = format!("{domain}/{rel}").to_ascii_lowercase();
-        if ["frida", "cydia", "substrate", "jailbreak", "unc0ver", "checkra1n", "palera1n", "trollstore", "ssh", "configurationprofiles", "profiles", "keychain", "sms", "callhistory", "accounts"]
+        if ["frida", "cydia", "sileo", "zebra", "substitute", "substrate", "jailbreak", "unc0ver", "checkra1n", "palera1n", "trollstore", "objection", "ssh", "authorized_keys", "configurationprofiles", "profiles", "keychain", "sms", "callhistory", "accounts", "onion", "tor", "vpn"]
             .iter()
             .any(|k| low.contains(k))
         {
@@ -129,10 +138,87 @@ fn backup_db(path: &Path) -> Result<Vec<String>, String> {
     lines.push(String::new());
     lines.push("Files".into());
     for (domain, rel, flags) in rows.iter().take(200) {
-        lines.push(format!("  {domain}/{rel}  [{flags}]"));
+        lines.push(format!("  {domain}/{rel}  [{}]", flag_label(*flags)));
     }
     lines.push("Only the Files table is read. Encrypted backup files are not decrypted.".into());
     Ok(lines)
+}
+
+fn flag_label(flags: i64) -> String {
+    let mut parts = Vec::new();
+    if flags & 1 != 0 {
+        parts.push("file");
+    }
+    if flags & 2 != 0 {
+        parts.push("dir");
+    }
+    if flags & 4 != 0 {
+        parts.push("link");
+    }
+    if parts.is_empty() {
+        format!("flags {flags}")
+    } else {
+        format!("{flags}: {}", parts.join("+"))
+    }
+}
+
+fn dict_get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    v.as_dictionary().and_then(|d| d.get(key))
+}
+
+fn short_value(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.chars().take(120).collect(),
+        Value::Boolean(b) => b.to_string(),
+        Value::Integer(n) => n.to_string(),
+        Value::Real(f) => f.to_string(),
+        Value::Date(d) => format!("{d:?}"),
+        Value::Data(d) => format!("{} bytes", d.len()),
+        _ => value_str(v).chars().take(120).collect(),
+    }
+}
+
+fn backup_metadata(v: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(enc) = dict_get(v, "IsEncrypted").and_then(|x| x.as_boolean()) {
+        out.push(format!("Encryption   {}", if enc { "encrypted backup" } else { "UNENCRYPTED backup (data at rest is readable)" }));
+    } else {
+        out.push("Encryption   not stated in Manifest.plist".into());
+    }
+    if let Some(pc) = dict_get(v, "WasPasscodeSet").and_then(|x| x.as_boolean()) {
+        out.push(format!("Passcode     {}", if pc { "was set on the device" } else { "not set" }));
+    }
+    if let Some(pc) = dict_get(v, "PasscodeState").map(short_value) {
+        out.push(format!("Passcode state {pc}"));
+    }
+    match dict_get(v, "BackupKeyBag").and_then(|x| x.as_data()) {
+        Some(kb) => out.push(format!("Key bag      {} bytes (wrapped class keys)", kb.len())),
+        None => out.push("Key bag      absent".into()),
+    }
+    for (key, label) in [("DeviceName", "Device"), ("ProductVersion", "iOS"), ("BuildVersion", "Build"), ("ProductType", "Model"), ("SerialNumber", "Serial"), ("UniqueIdentifier", "UDID")] {
+        if let Some(x) = dict_get(v, key).map(short_value) {
+            let shown = if key == "SerialNumber" || key == "UniqueIdentifier" {
+                if x.len() > 8 { format!("{}...{}", &x[..4], &x[x.len() - 4..]) } else { x }
+            } else {
+                x
+            };
+            out.push(format!("{label:<12} {shown}"));
+        }
+    }
+    if let Some(d) = dict_get(v, "LastBackupDate").map(short_value) {
+        out.push(format!("Last backup  {d}"));
+    }
+    out
+}
+
+fn status_metadata(v: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for (key, label) in [("IsFullBackup", "Full backup"), ("SnapshotState", "Snapshot"), ("UUID", "UUID"), ("Date", "Date"), ("Version", "Version")] {
+        if let Some(x) = dict_get(v, key).map(short_value) {
+            out.push(format!("{label:<12} {x}"));
+        }
+    }
+    out
 }
 
 fn render(v: &Value, key: &str, depth: usize, out: &mut Vec<String>) {
@@ -223,6 +309,25 @@ mod tests {
         let mut flags = Vec::new();
         indicators(&v, &mut flags);
         assert!(flags.iter().any(|f| f.contains("configuration profile")));
+    }
+
+    #[test]
+    fn backup_metadata_posture() {
+        let xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>IsEncrypted</key><false/>
+<key>WasPasscodeSet</key><true/>
+<key>ProductVersion</key><string>17.1</string>
+<key>DeviceName</key><string>Test iPhone</string>
+<key>SerialNumber</key><string>ABCDEF123456</string>
+<key>BackupKeyBag</key><data>AAAA</data>
+</dict></plist>"#;
+        let v = Value::from_reader(std::io::Cursor::new(xml)).unwrap();
+        let m = backup_metadata(&v).join("\n");
+        assert!(m.contains("UNENCRYPTED"), "{m}");
+        assert!(m.contains("Passcode") && m.contains("iOS") && m.contains("Key bag"), "{m}");
+        assert!(m.contains("ABCD...3456"), "{m}");
+        assert_eq!(flag_label(3), "3: file+dir");
     }
 
     #[test]

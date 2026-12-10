@@ -91,7 +91,8 @@ env RUSTUP_TOOLCHAIN=stable \
 - Fuzzing: black-box mutation runner with crash/timeout detection, output-fingerprint corpus
   growth, crash deduplication, delta-minimized reproducers and saved triggering inputs
   (`app/src/fuzz.rs`).
-- Plists and iOS backups: XML/binary plists, key rendering, Manifest.db inventory and MVT-style
+- Plists and iOS backups: XML/binary plists, key rendering, Manifest.db inventory,
+  Manifest.plist/Status.plist encryption, passcode and keybag metadata, and expanded MVT-style
   indicators (`app/src/plistscan.rs`).
 - Web security checks: headers, cookies, CORS, methods and sensitive paths with soft-404
   avoidance (`app/src/webcheck.rs`).
@@ -140,8 +141,8 @@ push, update this file.
    single-step.
 5. DONE: black-box fuzzing with crash/timeout capture, output novelty feedback and delta
    minimization. Edge coverage still needs an instrumented target.
-6. DONE: plist rendering and Manifest.db inventory. Next add encrypted-backup metadata and
-   more MVT indicators.
+6. DONE: plist rendering, Manifest.db inventory, backup encryption/passcode/keybag metadata
+   and expanded MVT indicators.
 7. DONE: low-impact web checks. Next add Nuclei-style template loading and TLS token checks.
 8. DONE: Sigma rule parser, EVTX matcher, logsource filters and aggregation/timeframe windows.
 9. DONE: AES-GCM, ChaCha20-Poly1305, HMAC, PBKDF2, scrypt, Argon2id, RSA sign/verify, X25519
