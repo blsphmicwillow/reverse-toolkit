@@ -46,9 +46,10 @@ env RUSTUP_TOOLCHAIN=stable \
 
 ## Current state
 
-- Checkpoint commits: `2caab41` (memory symbols), `c9928d0` (registry), `ba35f18` (debugger),
-  `9da23a5` (Java bodies), `13d8d29` (symbolic executor), `b0f1191` (KDFs), `411482f` (cloud
-  posture), `06c3c4d` (disk recovery). `git log -1` is authoritative.
+- Checkpoint commits: `17a38d4` (symbolized stack), `4623753` (registry deleted cells),
+  `1a9fdbb` (APK v2 signing), `4916f8a` (CSR), `e746830` (host audit), `2caab41` (memory
+  symbols), `13d8d29` (symbolic executor), `06c3c4d` (disk recovery). `git log -1` is
+  authoritative.
 - Test suite: 261 passed, 27 ignored, full suite green. Includes real ext4, synthetic exFAT,
   NTFS testfs1, DEX Smali/Java bodies, a synthetic registry hive, SigV4, PBKDF2/scrypt, symbolic
   solver and executor vectors.
@@ -167,6 +168,21 @@ push, update this file.
 13. DONE: XOR/base64 encoders, C/Python/PowerShell delivery formats and staged payload assembly.
 14. DONE: offline cloud audit; live AWS identity, S3 public-access block and encryption, IAM
     password policy, EC2 exposure; live Azure subscriptions, NSG exposure and storage posture.
+
+## Next hardening queue
+
+The original list is complete. Continue with these, one per batch:
+
+1. Java control flow: structure if/else and loops from the DEX CFG. The current view is linear
+   with labels, not structured blocks.
+2. APK: v3-only signer parsing and ECDSA/DSA signature verification. v2 RSA is verified.
+3. Process: DWARF/PE function names for stack frames and thread-aware backtraces. Module offsets
+   and ELF symbols are in place.
+4. Registry: transaction log replay (LOG1/LOG2), big-data value vectors, security descriptors.
+5. Cloud: AWS IAM users/MFA and access-key age; Azure inventory beyond NSG and storage.
+6. Sigma: near/sequence correlation across events; per-rule timeframe output.
+7. Disk: NTFS deleted-file carving, ADS enumeration command, exFAT deleted entries.
+8. Memory: Volatility-style kernel profiles for a full process/token walk.
 
 ## First pass complete
 
