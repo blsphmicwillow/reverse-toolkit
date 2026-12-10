@@ -87,7 +87,8 @@ env RUSTUP_TOOLCHAIN=stable \
   (`$FILE_NAME` paths, sizes, timestamps, deleted records) are also listed. NTFS MFT is read
   with a `$MFT` runlist pass, so fragmented MFT layouts are followed. `image | /inner/path`
   extracts a file from FAT, ext, exFAT or NTFS with a hex and text preview; `inode:N` recovers
-  an ext unlinked inode and `path:stream` extracts a named NTFS alternate data stream.
+  an ext unlinked inode, `rec:N` reads an NTFS MFT record (including deleted records) and
+  `path:stream` extracts a named NTFS alternate data stream.
 - Memory images: raw, crash-dump and ELF-core scanner for PE/ELF modules with PE export and ELF
   symbol resolution, nearby paths, process names, complete embedded regf registry hives with
   autoruns, and high-signal strings (`app/src/mem.rs`). A full process/token walk still needs
@@ -181,7 +182,8 @@ The original list is complete. Continue with these, one per batch:
 4. Registry: transaction log replay (LOG1/LOG2), big-data value vectors, security descriptors.
 5. Cloud: AWS IAM users/MFA and access-key age; Azure inventory beyond NSG and storage.
 6. Sigma: sequence (`| near`) correlation is in; ordered sequence correlation remains.
-7. Disk: NTFS deleted-file carving, ADS enumeration command, exFAT deleted entries.
+7. Disk: deeper NTFS deleted-file carving (record extraction by number is in), exFAT deleted
+   entries, ADS enumeration command.
 8. Memory: Volatility-style kernel profiles for a full process/token walk.
 
 ## First pass complete

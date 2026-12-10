@@ -85,9 +85,17 @@ pub fn extract(path: &Path, inner: &str) -> Result<Vec<String>, String> {
         }
     }
     let inode_req = inner.strip_prefix("inode:").and_then(|s| s.trim().parse::<u32>().ok());
+    let rec_req = inner.strip_prefix("rec:").map(|s| s.split(':').collect::<Vec<_>>());
     for (start, size) in candidates {
         let data_opt = if let Some(ino) = inode_req {
             img.read(start, 4096).and_then(|head| Ext::parse(&head)?.read_inode_data(&mut img, start, ino))
+        } else if let Some(parts) = &rec_req {
+            let rec = parts.first().and_then(|s| s.trim().parse::<u32>().ok());
+            let stream = parts.get(1).map(|s| s.trim()).filter(|s| !s.is_empty());
+            match (rec, img.read(start, 4096)) {
+                (Some(rec), Some(head)) => Ntfs::parse(&head).and_then(|n| n.read_record(&mut img, start, rec, stream)),
+                _ => None,
+            }
         } else {
             extract_at(&mut img, start, size, inner)
         };
@@ -115,7 +123,7 @@ pub fn extract(path: &Path, inner: &str) -> Result<Vec<String>, String> {
             return Ok(lines);
         }
     }
-    Err(format!("{inner} was not found in any FAT/ext/NTFS filesystem in the image (use inode:N for an ext unlinked inode)"))
+    Err(format!("{inner} was not found in any FAT/ext/NTFS filesystem in the image (use inode:N for an ext unlinked inode, or rec:N for an NTFS MFT record)"))
 }
 
 fn extract_at(img: &mut Image, start: u64, _size: u64, inner: &str) -> Option<Vec<u8>> {
@@ -390,6 +398,16 @@ impl Ntfs {
             return None;
         }
         Some(Ntfs { bps, cluster_size, mft_lcn, record_size })
+    }
+
+    fn read_record(&self, img: &mut Image, start: u64, rec_no: u32, stream: Option<&str>) -> Option<Vec<u8>> {
+        let recs = self.records(img, start, 60_000);
+        let (_, r) = recs.iter().find(|(_, r)| r.rec_no == rec_no)?;
+        if let Some(stream) = stream {
+            let st = r.streams.iter().find(|s| s.name.eq_ignore_ascii_case(stream))?;
+            return self.read_data(img, start, st.size, &st.data_runs, &st.resident);
+        }
+        self.read_data(img, start, r.size, &r.data_runs, &r.resident)
     }
 
     fn read_file(&self, img: &mut Image, start: u64, inner: &str) -> Option<Vec<u8>> {
@@ -1553,6 +1571,9 @@ mod ntfs_tests {
         let n = Ntfs::parse(&head).expect("ntfs");
         let recs = n.records(&mut img, 0, 5000);
         println!("records={} deleted={}", recs.len(), recs.iter().filter(|r| !r.1.in_use).count());
+        if let Ok(lines) = super::extract(std::path::Path::new(&p), "rec:66") {
+            println!("rec:66 {}", lines.iter().take(4).cloned().collect::<Vec<_>>().join(" | "));
+        }
         for (path, r) in recs.iter().take(40) {
             println!("{:<60} size={} dir={} in_use={} rec={} {}", path, r.size, r.is_dir, r.in_use, r.rec_no, r.mtime);
         }
