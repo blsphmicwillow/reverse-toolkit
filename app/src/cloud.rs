@@ -589,6 +589,22 @@ fn azure_public_ips(v: &serde_json::Value) -> Vec<String> {
     out
 }
 
+fn azure_vms(v: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for vm in v["value"].as_array().into_iter().flatten() {
+        let name = vm["name"].as_str().unwrap_or("-");
+        let loc = vm["location"].as_str().unwrap_or("-");
+        let size = vm["properties"]["hardwareProfile"]["vmSize"].as_str().unwrap_or("-");
+        let os = vm["properties"]["storageProfile"]["osDisk"]["osType"].as_str().unwrap_or("-");
+        let state = vm["properties"]["provisioningState"].as_str().unwrap_or("-");
+        out.push(format!("  {name:<38} {loc:<14} {size:<20} {os:<8} {state}"));
+        if out.len() >= 60 {
+            break;
+        }
+    }
+    out
+}
+
 fn azure_subscription_posture(agent: &crate::net::Client, token: &str, sub: &str, lines: &mut Vec<String>) {
     let nsg_url = format!("https://management.azure.com/subscriptions/{sub}/providers/Microsoft.Network/networkSecurityGroups?api-version=2023-09-01");
     match agent.run(|a| a.get(&nsg_url).header("authorization", &format!("Bearer {token}")).call()) {
@@ -641,6 +657,18 @@ fn azure_subscription_posture(agent: &crate::net::Client, token: &str, sub: &str
             }
         }
         Err(e) => lines.push(format!("  Public IPs {sub}: {e}")),
+    }
+    let vm_url = format!("https://management.azure.com/subscriptions/{sub}/providers/Microsoft.Compute/virtualMachines?api-version=2024-07-01");
+    match agent.run(|a| a.get(&vm_url).header("authorization", &format!("Bearer {token}")).call()) {
+        Ok(mut r) => {
+            let text = r.body_mut().with_config().limit(4 << 20).read_to_string().unwrap_or_default();
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                let vms = azure_vms(&v);
+                lines.push(format!("  Virtual machines {sub}: {}", vms.len()));
+                lines.extend(vms);
+            }
+        }
+        Err(e) => lines.push(format!("  Virtual machines {sub}: {e}")),
     }
 }
 
@@ -1140,6 +1168,13 @@ mod tests {
         let f = azure_storage_findings(&st);
         assert_eq!(f.len(), 1);
         assert!(f[0].contains("HIGH") && f[0].contains("public blob"));
+    }
+
+    #[test]
+    fn azure_vm_inventory() {
+        let v = serde_json::json!({"value":[{"name":"vm1","location":"westeurope","properties":{"hardwareProfile":{"vmSize":"Standard_B1s"},"storageProfile":{"osDisk":{"osType":"Linux"}},"provisioningState":"Succeeded"}}]});
+        let out = azure_vms(&v);
+        assert!(out[0].contains("vm1") && out[0].contains("Standard_B1s") && out[0].contains("Linux"), "{out:?}");
     }
 
     #[test]
