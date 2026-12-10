@@ -5194,6 +5194,33 @@ impl Toolkit {
 
     fn render_exploit(&self, cx: &mut Context<Self>) -> AnyElement {
         let arg = self.ex_input.trim().to_string();
+        if arg.to_ascii_lowercase().starts_with("stage") {
+            let out = exploit::staged_from_spec(&arg);
+            let body = match &out {
+                Ok(lines) => lines.join("\n"),
+                Err(e) => e.clone(),
+            };
+            return div()
+                .id("exploit")
+                .flex_1()
+                .overflow_y_scroll()
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().flex().gap_2().child(self.back(cx)).child(
+                    button("clr-ex", "Clear").on_click(cx.listener(|this, _, _, cx| {
+                        this.ex_input.clear();
+                        cx.notify();
+                    })),
+                ).child(self.clippy_btn("ex-stage-clip", "Staged payload", body, cx)))
+                .child(div().text_lg().child("Staged payload assembly (native)"))
+                .child(div().text_sm().text_color(rgb(th().warn)).child("For authorized testing only. Nothing here is executed."))
+                .child(heading("Stage 1 hex | stage 2 hex | layout | XOR key"))
+                .child(mono_block(vec![format!("{}|", self.ex_input)]))
+                .child(mono_block(match out { Ok(lines) => lines, Err(e) => vec![e] }))
+                .into_any_element();
+        }
         let size = arg.parse::<usize>().ok().filter(|n| *n >= 4).unwrap_or(128).min(4096);
         let pattern = exploit::cyclic(size);
         let offset = if arg.is_empty() { None } else { exploit::cyclic_find(arg.as_bytes()) };
@@ -5251,7 +5278,7 @@ impl Toolkit {
             )
             .child(div().text_lg().child("Exploit kit (native)"))
             .child(div().text_sm().text_color(rgb(th().warn)).child("For authorized testing only. Nothing here is executed."))
-            .child(heading("Argument: a number sets the pattern length, text is the offset needle, hex bytes are bad characters"))
+            .child(heading("Argument: a number sets the pattern length, text is the offset needle, hex bytes are bad characters. Stage mode: stage | stage1_hex | stage2_hex | len4le/xorlen4le | key"))
             .child(mono_block(vec![format!("{}|", self.ex_input)]))
             .child(heading(format!("De Bruijn pattern ({size} bytes)")))
             .child(mono_block(exploit::hexdump(&pattern, 8)))

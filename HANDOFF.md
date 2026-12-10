@@ -113,8 +113,8 @@ env RUSTUP_TOOLCHAIN=stable \
 - Nmap-style service detection: SSH/HTTP/SMTP/FTP/MySQL/Redis/VNC/Memcached version parser,
   active EHLO/PING/version probes, passive banner OS hints and a best-effort raw ICMP TTL probe
   (`app/src/portscan.rs`).
-- Payload encoders: XOR, base64, C/Python/PowerShell delivery formats on the exploit kit
-  (`app/src/exploit.rs`).
+- Payload encoders: XOR, base64, C/Python/PowerShell delivery formats and two-stage assembly
+  with raw/length-prefixed/XOR layouts (`app/src/exploit.rs`).
 - Cloud posture: offline AWS/GCP/Azure/Kubernetes/Docker credential and config audit plus a
   project key-material scan with redaction. Live AWS STS GetCallerIdentity and S3 ListBuckets
   use native SigV4, with S3 public-access-block posture for up to 20 buckets. Azure
@@ -149,8 +149,7 @@ push, update this file.
 11. DONE: TCP payload/stream summaries, HTTP detail, ICMP/ARP/DHCP, payload alerts, TLS
     certificate extraction and timed flow logs.
 12. DONE: service version detection, active probes, passive OS hints and a best-effort TTL probe.
-13. DONE: XOR/base64 encoders and C/Python/PowerShell delivery formats. Next add staged
-    payload assembly.
+13. DONE: XOR/base64 encoders, C/Python/PowerShell delivery formats and staged payload assembly.
 14. DONE: offline cloud audit, live AWS SigV4 identity/S3 listing and live Azure subscriptions.
     Next add broader AWS/Azure posture checks (IAM, network exposure, storage encryption).
 
