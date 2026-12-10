@@ -252,6 +252,23 @@ pub fn live_aws() -> Vec<String> {
             for n in names.iter().take(100) {
                 lines.push(format!("  {n}"));
             }
+            if !names.is_empty() {
+                lines.push(String::new());
+                lines.push("S3 public access block".into());
+                for b in names.iter().take(20) {
+                    let path = format!("/{b}");
+                    let (auth, headers) = sigv4("GET", "s3.amazonaws.com", &path, "publicAccessBlock=", "s3", "us-east-1", "", &key, &secret, token.as_deref(), &amz_date, &date_stamp);
+                    let url = format!("https://s3.amazonaws.com/{b}?publicAccessBlock");
+                    match signed_call("GET", &url, &headers, &auth, None) {
+                        Ok(xml) => {
+                            let flags = ["BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets"];
+                            let ok = flags.iter().all(|f| tag(&xml, f).map(|v| v.eq_ignore_ascii_case("true")).unwrap_or(false));
+                            lines.push(format!("  {:<40} {}", b, if ok { "public access blocked" } else { "INCOMPLETE public access block" }));
+                        }
+                        Err(e) => lines.push(format!("  {:<40} {}", b, if e.contains("404") { "no public access block" } else if e.contains("403") { "access denied" } else { "check failed" })),
+                    }
+                }
+            }
         }
         Err(e) => lines.push(format!("S3 ListBuckets failed: {e}")),
     }
