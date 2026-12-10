@@ -46,9 +46,9 @@ env RUSTUP_TOOLCHAIN=stable \
 
 ## Current state
 
-- Checkpoint commits: `1d7271f` (catalog wave 2), `0ec4d92` (RDS posture), `3afd9ad`
-  (registry DACL), `a61230e` (Java loops), `1a9fdbb` (APK v2 signing), `4916f8a` (CSR),
-  `17a38d4` (symbolized stack). `git log -1` is authoritative.
+- Checkpoint commits: `ecfc8b4` (GuardDuty/CloudTrail), `1d7271f` (catalog wave 2),
+  `0ec4d92` (RDS posture), `3afd9ad` (registry DACL), `a61230e` (Java loops), `1a9fdbb`
+  (APK signing), `4916f8a` (CSR), `17a38d4` (symbolized stack). `git log -1` is authoritative.
 - Test suite: 280 passed, 28 ignored, full suite green. Includes real ext4, synthetic exFAT,
   NTFS testfs1, DEX Smali/Java bodies, a synthetic registry hive, SigV4, PBKDF2/scrypt, symbolic
   solver and executor vectors.
