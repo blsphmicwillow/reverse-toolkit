@@ -145,8 +145,25 @@ fn fs_at(img: &mut Image, start: u64, size: u64, lines: &mut Vec<String>, idx: u
         lines.push(format!("{prefix} exFAT filesystem (not listed yet)"));
         return;
     }
-    if head.get(1024 + 56..1024 + 58) == Some(&[0x53, 0xef]) {
-        lines.push(format!("{prefix} ext2/3/4 filesystem (metadata detected; directory pass is next)"));
+    if let Some(ext) = Ext::parse(&head) {
+        lines.push(format!(
+            "{prefix} ext2/3/4  label {:?}  {} B/block  {} inodes/group  inode size {}",
+            ext.label, ext.bs, ext.inodes_per_group, ext.inode_size
+        ));
+        let mut recs = Vec::new();
+        ext.walk(img, start, 2, "", 0, &mut recs);
+        lines.push(format!("{prefix} {} entries", recs.len()));
+        for r in recs.iter().take(300) {
+            lines.push(format!("{prefix}   {:<1} {:<52} {:>10}  ino {:>7}  {}", if r.dir { "D" } else { "F" }, r.path, r.size, r.cluster, r.mtime));
+        }
+        let mut timeline: Vec<&Rec> = recs.iter().filter(|r| !r.mtime.is_empty()).collect();
+        timeline.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+        if !timeline.is_empty() {
+            lines.push(format!("{prefix} Timeline (newest first)"));
+            for r in timeline.iter().take(40) {
+                lines.push(format!("{prefix}   {}  {}", r.mtime, r.path));
+            }
+        }
         return;
     }
     if let Some(mut fat) = Fat::parse(&head) {
@@ -459,6 +476,13 @@ mod tests {
     }
 
     #[test]
+    fn unix_dates() {
+        assert_eq!(unix_time(0), "");
+        assert_eq!(unix_time(1), "1970-01-01 00:00");
+        assert_eq!(unix_time(1_700_000_000), "2023-11-14 22:13");
+    }
+
+    #[test]
     fn fat_listing() {
         let data = fat16_image();
         let mut img = Image::from_bytes(data);
@@ -470,5 +494,212 @@ mod tests {
         let mut recs = Vec::new();
         fat.walk(&mut img, &root, String::new(), 0, &mut recs);
         assert!(recs.iter().any(|r| r.path == "HELLO.TXT" && r.size == 5 && r.cluster == 2));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// ext2/3/4 read-only directory pass
+
+struct Ext {
+    bs: u64,
+    inodes_per_group: u32,
+    inode_size: u64,
+    first_data_block: u32,
+    label: String,
+}
+
+struct Inode {
+    mode: u16,
+    size: u64,
+    mtime: u32,
+    flags: u32,
+    block: Vec<u8>,
+}
+
+impl Ext {
+    fn parse(head: &[u8]) -> Option<Self> {
+        let sb = head.get(1024..)?;
+        if u16le(sb, 56) != 0xef53 {
+            return None;
+        }
+        let log = u32le(sb, 24).min(6);
+        let bs = 1024u64 << log;
+        let inodes_per_group = u32le(sb, 40).max(1);
+        let rev = u32le(sb, 76);
+        let inode_size = if rev >= 1 { u16le(sb, 88).max(128) as u64 } else { 128 };
+        let first_data_block = u32le(sb, 20);
+        let label = String::from_utf8_lossy(sb.get(120..136).unwrap_or(&[])).trim_end_matches('\0').trim().to_string();
+        Some(Ext { bs, inodes_per_group, inode_size, first_data_block, label })
+    }
+
+    fn gd_off(&self) -> u64 {
+        (self.first_data_block as u64 + 1) * self.bs
+    }
+
+    fn inode(&self, img: &mut Image, start: u64, ino: u32) -> Option<Inode> {
+        if ino == 0 {
+            return None;
+        }
+        let group = (ino - 1) / self.inodes_per_group;
+        let index = (ino - 1) % self.inodes_per_group;
+        let gd = img.read(start + self.gd_off() + group as u64 * 32, 32)?;
+        let table = u32le(&gd, 8) as u64;
+        let off = start + table * self.bs + index as u64 * self.inode_size;
+        let raw = img.read(off, self.inode_size as usize)?;
+        let mode = u16le(&raw, 0);
+        let size_lo = u32le(&raw, 4) as u64;
+        let size_hi = if mode & 0xf000 == 0x8000 { u32le(&raw, 108) as u64 } else { 0 };
+        let mtime = u32le(&raw, 16);
+        let flags = u32le(&raw, 32);
+        let block = raw.get(40..100)?.to_vec();
+        Some(Inode { mode, size: size_lo | (size_hi << 32), mtime, flags, block })
+    }
+
+    fn blocks(&self, img: &mut Image, start: u64, node: &Inode) -> Vec<u64> {
+        let mut out = Vec::new();
+        if node.flags & 0x0008_0000 != 0 {
+            self.extents(img, start, &node.block, 0, &mut out);
+        } else {
+            for i in 0..12 {
+                let b = u32le(&node.block, i * 4) as u64;
+                if b != 0 {
+                    out.push(b);
+                }
+            }
+            let single = u32le(&node.block, 12) as u64;
+            if single != 0 {
+                if let Some(block) = img.read(start + single * self.bs, self.bs as usize) {
+                    for i in 0..(self.bs as usize / 4) {
+                        let b = u32le(&block, i * 4) as u64;
+                        if b != 0 {
+                            out.push(b);
+                        }
+                    }
+                }
+            }
+        }
+        out.truncate(256);
+        out
+    }
+
+    fn extents(&self, img: &mut Image, start: u64, node: &[u8], depth: u16, out: &mut Vec<u64>) {
+        if out.len() > 256 || node.len() < 12 {
+            return;
+        }
+        let magic = u16le(node, 0);
+        if magic != 0xf30a {
+            return;
+        }
+        let entries = u16le(node, 2).min(340) as usize;
+        let node_depth = u16le(node, 6);
+        for i in 0..entries {
+            let e = &node[12 + i * 12..12 + (i + 1) * 12];
+            if node_depth == 0 {
+                let len = u16le(e, 4) & 0x7fff;
+                let lo = u32le(e, 8) as u64;
+                let hi = u16le(e, 6) as u64;
+                let first = (hi << 32) | lo;
+                for b in first..first + len as u64 {
+                    if b != 0 {
+                        out.push(b);
+                    }
+                    if out.len() > 256 {
+                        return;
+                    }
+                }
+            } else {
+                let lo = u32le(e, 4) as u64;
+                let hi = u16le(e, 8) as u64;
+                let child = (hi << 32) | lo;
+                if let Some(bytes) = img.read(start + child * self.bs, self.bs as usize) {
+                    let _ = depth;
+                    self.extents(img, start, &bytes, node_depth.saturating_sub(1), out);
+                }
+            }
+        }
+    }
+
+    fn walk(&self, img: &mut Image, start: u64, ino: u32, path: &str, depth: usize, out: &mut Vec<Rec>) {
+        if depth > 4 || out.len() > 800 {
+            return;
+        }
+        let Some(node) = self.inode(img, start, ino) else { return };
+        if node.mode & 0xf000 != 0x4000 {
+            return;
+        }
+        let blocks = self.blocks(img, start, &node);
+        for b in blocks {
+            let Some(data) = img.read(start + b * self.bs, self.bs as usize) else { continue };
+            let mut p = 0usize;
+            while p + 8 <= data.len() {
+                let child = u32le(&data, p);
+                let rec_len = u16le(&data, p + 4) as usize;
+                let name_len = *data.get(p + 6).unwrap_or(&0) as usize;
+                if rec_len < 8 || p + rec_len > data.len() {
+                    break;
+                }
+                if child != 0 && name_len > 0 && name_len <= rec_len.saturating_sub(8) {
+                    let name = String::from_utf8_lossy(&data[p + 8..p + 8 + name_len]).into_owned();
+                    if name != "." && name != ".." {
+                        let full = if path.is_empty() { name.clone() } else { format!("{path}/{name}") };
+                        if let Some(cn) = self.inode(img, start, child) {
+                            let is_dir = cn.mode & 0xf000 == 0x4000;
+                            out.push(Rec {
+                                path: full.clone(),
+                                size: cn.size.min(u32::MAX as u64) as u32,
+                                cluster: child,
+                                dir: is_dir,
+                                deleted: false,
+                                mtime: unix_time(cn.mtime),
+                            });
+                            if is_dir {
+                                self.walk(img, start, child, &full, depth + 1, out);
+                            }
+                        }
+                    }
+                }
+                p += rec_len;
+            }
+        }
+    }
+}
+
+fn unix_time(secs: u32) -> String {
+    if secs == 0 {
+        return String::new();
+    }
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", rem / 3600, (rem % 3600) / 60)
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+
+#[cfg(test)]
+mod ext_tests {
+    use super::*;
+
+    /// RT_EXT=/path/to/ext.img cargo test -- --ignored ext_sample --nocapture
+    #[test]
+    #[ignore]
+    fn ext_sample() {
+        let Ok(p) = std::env::var("RT_EXT") else { return };
+        let lines = super::scan(std::path::Path::new(&p)).expect("scan");
+        for line in lines.iter().take(80) {
+            println!("{line}");
+        }
     }
 }
