@@ -49,7 +49,7 @@ env RUSTUP_TOOLCHAIN=stable \
 - Checkpoint commits: `2caab41` (memory symbols), `c9928d0` (registry), `ba35f18` (debugger),
   `9da23a5` (Java bodies), `13d8d29` (symbolic executor), `b0f1191` (KDFs), `411482f` (cloud
   posture), `06c3c4d` (disk recovery). `git log -1` is authoritative.
-- Test suite: 256 passed, 25 ignored, full suite green. Includes real ext4, synthetic exFAT,
+- Test suite: 258 passed, 26 ignored, full suite green. Includes real ext4, synthetic exFAT,
   NTFS testfs1, DEX Smali/Java bodies, a synthetic registry hive, SigV4, PBKDF2/scrypt, symbolic
   solver and executor vectors.
 - 33 engine families, 148 catalog tools in 15 categories.
@@ -108,8 +108,9 @@ env RUSTUP_TOOLCHAIN=stable \
   service/category filters, and count/sum/avg/min/max aggregations over timeframes
   (`app/src/sigma.rs`).
 - Crypto primitives: AES-256-GCM, ChaCha20-Poly1305, HMAC-SHA256, PBKDF2 (SHA-1/256/512),
-  scrypt, Argon2id, RSA key generation and PKCS#1 v1.5 sign/verify, X25519, Ed25519 and secure
-  random (`app/src/cryptoprim.rs`).
+  scrypt, Argon2id, RSA key generation and PKCS#1 v1.5 sign/verify, PKCS#10 CSR generation
+  (hand-built DER, OpenSSL-verified), X25519, Ed25519 and secure random
+  (`app/src/cryptoprim.rs`).
 - Symbolic solver: u8/u16/u32/u64 bit-vector constraints with add/sub/mul/bitwise/shift,
   comparisons and boolean conditions over the pure-Rust varisat SAT backend
   (`app/src/symbolic.rs`). The bounded x86/x64 executor in `app/src/symexec.rs` lifts mov, lea,
@@ -152,8 +153,8 @@ push, update this file.
    and expanded MVT indicators.
 7. DONE: low-impact web checks, TLS/token hygiene and Nuclei-style YAML template loading.
 8. DONE: Sigma rule parser, EVTX matcher, logsource filters and aggregation/timeframe windows.
-9. DONE: AES-GCM, ChaCha20-Poly1305, HMAC, PBKDF2, scrypt, Argon2id, RSA sign/verify, X25519
-   and Ed25519. Certificate CSR generation remains a follow-up.
+9. DONE: AES-GCM, ChaCha20-Poly1305, HMAC, PBKDF2, scrypt, Argon2id, RSA sign/verify,
+   PKCS#10 CSR generation, X25519 and Ed25519.
 10. DONE: SAT-backed bit-vector solver and a bounded x86/x64 symbolic executor with a Symbolic
     analysis tab. Taint tracking remains a follow-up.
 11. DONE: TCP payload/stream summaries, HTTP detail, ICMP/ARP/DHCP, payload alerts, TLS

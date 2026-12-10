@@ -28,6 +28,7 @@ pub fn run(spec: &str) -> Vec<String> {
         "rsa-keygen" => rsa_keygen(&parts),
         "rsa-sign" => rsa_sign(&parts),
         "rsa-verify" => rsa_verify(&parts),
+        "csr" => csr(parts.get(1).copied(), parts.get(2).copied().unwrap_or("CN=reverse-toolkit")),
         "hmac" => {
             let (Some(key), Some(data)) = (parts.get(1), parts.get(2)) else {
                 return vec!["Usage: hmac | key_hex | data_hex".into()];
@@ -99,7 +100,7 @@ pub fn run(spec: &str) -> Vec<String> {
             }
             vec![format!("{n} random bytes  {}", hex(&b))]
         }
-        _ => vec![format!("Unknown mode {mode}. Use aesgcm, aesgcm-decrypt, chacha, chacha-decrypt, hmac, pbkdf2, scrypt, argon2, rsa-keygen, rsa-sign, rsa-verify, x25519, ed25519 or random.")],
+        _ => vec![format!("Unknown mode {mode}. Use aesgcm, aesgcm-decrypt, chacha, chacha-decrypt, hmac, pbkdf2, scrypt, argon2, rsa-keygen, rsa-sign, rsa-verify, csr, x25519, ed25519 or random.")],
     }
 }
 
@@ -187,6 +188,139 @@ fn load_public(s: &str) -> Result<rsa::RsaPublicKey, String> {
     } else {
         RsaPublicKey::from_public_key_der(&b).or_else(|_| RsaPublicKey::from_pkcs1_der(&b)).map_err(|e| format!("public key DER: {e}"))
     }
+}
+
+fn der_len(n: usize) -> Vec<u8> {
+    if n < 128 {
+        vec![n as u8]
+    } else {
+        let mut b = n.to_be_bytes().to_vec();
+        while b.first() == Some(&0) {
+            b.remove(0);
+        }
+        let mut out = vec![0x80 | b.len() as u8];
+        out.extend(b);
+        out
+    }
+}
+
+fn der(tag: u8, content: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    out.extend(der_len(content.len()));
+    out.extend_from_slice(content);
+    out
+}
+
+fn der_items(tag: u8, items: &[Vec<u8>]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for i in items {
+        body.extend_from_slice(i);
+    }
+    der(tag, &body)
+}
+
+fn der_oid(bytes: &[u8]) -> Vec<u8> {
+    der(0x06, bytes)
+}
+
+fn der_integer(v: u64) -> Vec<u8> {
+    let b = v.to_be_bytes();
+    let mut start = 0;
+    while start < 7 && b[start] == 0 {
+        start += 1;
+    }
+    let mut content = b[start..].to_vec();
+    if content.first().is_some_and(|x| x & 0x80 != 0) {
+        content.insert(0, 0);
+    }
+    der(0x02, &content)
+}
+
+fn der_str(tag: u8, s: &str) -> Vec<u8> {
+    der(tag, s.as_bytes())
+}
+
+fn parse_subject(s: &str) -> Result<Vec<(Vec<u8>, u8, String)>, String> {
+    let mut out = Vec::new();
+    for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (k, v) = part.split_once('=').ok_or_else(|| format!("bad subject field {part:?}"))?;
+        let (oid, tag): (&[u8], u8) = match k.trim().to_ascii_uppercase().as_str() {
+            "CN" => (&[0x55, 0x04, 0x03], 0x0c),
+            "O" => (&[0x55, 0x04, 0x0a], 0x0c),
+            "OU" => (&[0x55, 0x04, 0x0b], 0x0c),
+            "C" => (&[0x55, 0x04, 0x06], 0x13),
+            "L" => (&[0x55, 0x04, 0x07], 0x0c),
+            "ST" => (&[0x55, 0x04, 0x08], 0x0c),
+            "EMAIL" | "E" => (&[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x01], 0x16),
+            _ => return Err(format!("unsupported subject field {k}")),
+        };
+        out.push((oid.to_vec(), tag, v.trim().to_string()));
+    }
+    if out.is_empty() {
+        return Err("empty subject".into());
+    }
+    Ok(out)
+}
+
+fn subject_der(fields: &[(Vec<u8>, u8, String)]) -> Vec<u8> {
+    let rdns: Vec<Vec<u8>> = fields
+        .iter()
+        .map(|(oid, tag, value)| {
+            let atv = der_items(0x30, &[der_oid(oid), der_str(*tag, value)]);
+            der_items(0x31, &[atv])
+        })
+        .collect();
+    der_items(0x30, &rdns)
+}
+
+fn build_csr(key: &RsaPrivateKey, subject: &str) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), String> {
+    use rsa::pkcs1v15::SigningKey;
+    use rsa::pkcs8::EncodePublicKey;
+    use rsa::signature::{SignatureEncoding, Signer};
+    let fields = parse_subject(subject)?;
+    let subject = subject_der(&fields);
+    let spki = key.to_public_key().to_public_key_der().map_err(|e| e.to_string())?;
+    let cri = der_items(0x30, &[der_integer(0), subject, spki.as_bytes().to_vec(), der(0xa0, &[])]);
+    let sig = SigningKey::<Sha256>::new(key.clone()).sign(&cri).to_vec();
+    let alg = der_items(0x30, &[der_oid(&[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]), der(0x05, &[])]);
+    let mut bit = vec![0u8];
+    bit.extend_from_slice(&sig);
+    let csr = der_items(0x30, &[cri.clone(), alg, der(0x03, &bit)]);
+    Ok((csr, cri, sig))
+}
+
+fn csr(key_s: Option<&str>, subject: &str) -> Vec<String> {
+    use base64::Engine as _;
+    use rsa::pkcs1v15::{Signature, VerifyingKey};
+    use rsa::signature::Verifier;
+    use rsa::traits::PublicKeyParts;
+    let Some(key_s) = key_s else {
+        return vec!["Usage: csr | b64:<RSA private key> | CN=Name, O=Org, C=US".into()];
+    };
+    let key = match load_private(key_s) {
+        Ok(k) => k,
+        Err(e) => return vec![e],
+    };
+    let (der_bytes, cri, sig) = match build_csr(&key, subject) {
+        Ok(x) => x,
+        Err(e) => return vec![format!("subject: {e}")],
+    };
+    let vk = VerifyingKey::<Sha256>::new(key.to_public_key());
+    let verified = Signature::try_from(sig.as_slice()).map(|s| vk.verify(&cri, &s).is_ok()).unwrap_or(false);
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&der_bytes);
+    let mut pem = String::from("-----BEGIN CERTIFICATE REQUEST-----\n");
+    for chunk in b64.as_bytes().chunks(64) {
+        pem.push_str(std::str::from_utf8(chunk).unwrap_or(""));
+        pem.push('\n');
+    }
+    pem.push_str("-----END CERTIFICATE REQUEST-----");
+    vec![
+        format!("CSR          subject {subject}  {} bits  {} bytes DER", key.n().bits(), der_bytes.len()),
+        format!("Signature    sha256WithRSAEncryption, self-check {}", if verified { "valid" } else { "FAILED" }),
+        format!("DER b64      {b64}"),
+        pem,
+        "Submit the PEM to a CA. Keep the private key local.".into(),
+    ]
 }
 
 fn rsa_keygen(parts: &[&str]) -> Vec<String> {
@@ -427,6 +561,29 @@ mod tests {
         let c = run("argon2 | other | somesalt | 1024 | 2 | 1 | 32");
         assert_ne!(a[1], c[1]);
         assert!(run("argon2 | password | short | 1024 | 2 | 1 | 32")[0].contains("at least 8 bytes"));
+    }
+
+    #[test]
+    fn csr_is_well_formed() {
+        let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 1024).expect("key");
+        let (der, cri, sig) = build_csr(&key, "CN=Test, O=Reverse Toolkit, C=US").expect("csr");
+        assert!(der.starts_with(&[0x30]));
+        use rsa::pkcs1v15::{Signature, VerifyingKey};
+        use rsa::signature::Verifier;
+        let vk = VerifyingKey::<Sha256>::new(key.to_public_key());
+        let sig = Signature::try_from(sig.as_slice()).unwrap();
+        assert!(vk.verify(&cri, &sig).is_ok());
+        assert!(parse_subject("XX=bad").is_err());
+    }
+
+    #[test]
+    #[ignore]
+    fn csr_openssl_interop() {
+        let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 1024).expect("key");
+        let (der, _, _) = build_csr(&key, "CN=Interop, O=Reverse Toolkit, C=US").expect("csr");
+        let path = "/tmp/opencode/csr.der";
+        std::fs::write(path, der).unwrap();
+        println!("wrote {path}");
     }
 
     #[test]

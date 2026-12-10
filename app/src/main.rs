@@ -106,7 +106,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "CyberChef", desc: "Live encoding and decoding recipe with Magic and single-byte XOR brute-force.", group: "Encoding and crypto", key: "chef" },
     Builtin { name: "Crack hash", desc: "Dictionary and incremental cracking for MD5, SHA-1, SHA-256 and NTLM.", group: "Encoding and crypto", key: "crack" },
     Builtin { name: "RSA crypto", desc: "Weak-key attacks: factorisation, small exponent, common modulus, plaintext recovery.", group: "Encoding and crypto", key: "crypto" },
-    Builtin { name: "Crypto primitives", desc: "AES-GCM, ChaCha20-Poly1305, HMAC, PBKDF2, scrypt, Argon2, RSA sign/verify, X25519, Ed25519 and random.", group: "Encoding and crypto", key: "cryptoprim" },
+    Builtin { name: "Crypto primitives", desc: "AES-GCM, ChaCha20-Poly1305, HMAC, PBKDF2/scrypt/Argon2, RSA sign/verify, CSR generation, X25519, Ed25519 and random.", group: "Encoding and crypto", key: "cryptoprim" },
     Builtin { name: "JWT inspector", desc: "Decode header and claims, check the signing shape and expiry.", group: "Encoding and crypto", key: "jwt" },
     Builtin { name: "Hash identifier", desc: "Identify a hash by its shape and length.", group: "Encoding and crypto", key: "hashid" },
     Builtin { name: "Base converter", desc: "Hex, decimal, octal, binary, endian bytes and ASCII in one view.", group: "Encoding and crypto", key: "numbase" },
@@ -3522,11 +3522,11 @@ impl Toolkit {
             .child(div().flex().gap_2().child(self.back(cx)).child(button("run-cp", "Run (Enter)").bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.run_cryptoprim(cx)))))
             .child(div().text_lg().child("Crypto primitives (native)"))
             .child(div().text_sm().text_color(rgb(th().muted)).child(
-                "RustCrypto lab for the OpenSSL / libsodium jobs: authenticated encryption, HMAC, PBKDF2, scrypt, Argon2id, RSA key generation and PKCS#1 v1.5 signatures, X25519 key agreement, Ed25519 signatures and secure random.",
+                "RustCrypto lab for the OpenSSL / libsodium jobs: authenticated encryption, HMAC, PBKDF2, scrypt, Argon2id, RSA key generation, PKCS#1 v1.5 signatures and PKCS#10 CSR generation, X25519 key agreement, Ed25519 signatures and secure random.",
             ))
             .child(heading("Mode | args - type or Ctrl+V, then Enter"))
             .child(mono_block(vec![format!("{}|", self.cp_input)]))
-            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: aesgcm | key-hex | nonce-hex | plaintext-hex    pbkdf2 | password | salt | 600000 | 32 | sha256    scrypt | password | salt    argon2 | password | salt | 65536 | 3 | 4 | 32    rsa-keygen | 2048    rsa-sign | b64:key | data | sha256    x25519    ed25519 | sign | seed-hex | message-hex"))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: aesgcm | key-hex | nonce-hex | plaintext-hex    pbkdf2 | password | salt | 600000 | 32 | sha256    scrypt | password | salt    argon2 | password | salt | 65536 | 3 | 4 | 32    rsa-keygen | 2048    rsa-sign | b64:key | data | sha256    csr | b64:key | CN=Name, O=Org, C=US    x25519    ed25519 | sign | seed-hex | message-hex"))
             .when_some(self.cp_out.clone(), |d, o| {
                 let body = o.join("\n");
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("cp-clip", "Crypto primitive", body, cx))).child(mono_block(o))
