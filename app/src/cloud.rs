@@ -299,6 +299,42 @@ pub fn live_aws() -> Vec<String> {
         Err(e) => lines.push(format!("  request failed: {e}")),
     }
     lines.push(String::new());
+    lines.push("IAM users and MFA devices".into());
+    let body = "Action=ListUsers&Version=2010-05-08";
+    let (auth, headers) = sigv4("POST", "iam.amazonaws.com", "/", "", "iam", "us-east-1", body, &key, &secret, token.as_deref(), &amz_date, &date_stamp);
+    match signed_call("POST", "https://iam.amazonaws.com/", &headers, &auth, Some(body)) {
+        Ok(xml) if xml.contains("<Error>") => lines.push(format!("  access denied ({})", tag(&xml, "Code").unwrap_or_else(|| "error".into()))),
+        Ok(xml) => {
+            let users = xml_tag_items(xml_section(&xml, "Users"), "member");
+            let mut no_mfa = 0usize;
+            lines.push(format!("  users {} (MFA checked for the first 10)", users.len()));
+            for user in users.iter().take(10) {
+                let name = tag(user, "UserName").unwrap_or_default();
+                if name.is_empty() {
+                    continue;
+                }
+                let body = format!("Action=ListMFADevices&Version=2010-05-08&UserName={}", pe(&name));
+                let (auth, headers) = sigv4("POST", "iam.amazonaws.com", "/", "", "iam", "us-east-1", &body, &key, &secret, token.as_deref(), &amz_date, &date_stamp);
+                match signed_call("POST", "https://iam.amazonaws.com/", &headers, &auth, Some(&body)) {
+                    Ok(x) if x.contains("<Error>") => lines.push(format!("  {name:<40} MFA check denied")),
+                    Ok(x) => {
+                        let n = xml_tag_items(xml_section(&x, "MFADevices"), "member").len();
+                        if n == 0 {
+                            no_mfa += 1;
+                            let admin = name.to_ascii_lowercase().contains("admin") || name.eq_ignore_ascii_case("root");
+                            lines.push(format!("  {} {name:<40} no MFA device", if admin { "HIGH" } else { "MED " }));
+                        }
+                    }
+                    Err(_) => lines.push(format!("  {name:<40} MFA check failed")),
+                }
+            }
+            if no_mfa == 0 && !users.is_empty() {
+                lines.push("  every checked user has at least one MFA device".into());
+            }
+        }
+        Err(e) => lines.push(format!("  request failed: {e}")),
+    }
+    lines.push(String::new());
     let region = std::env::var("AWS_REGION").or_else(|_| std::env::var("AWS_DEFAULT_REGION")).unwrap_or_else(|_| "us-east-1".into());
     let ec2_host = format!("ec2.{region}.amazonaws.com");
     let body = "Action=DescribeSecurityGroups&Version=2016-11-15";
@@ -755,21 +791,23 @@ fn tags(xml: &str, name: &str) -> Vec<String> {
 
 /// Inner content of every top-level `<item>` in an XML section. Nested `<item>` elements
 /// (for example EC2 ipRanges inside ipPermissions) are kept inside their parent.
-fn xml_items(section: &str) -> Vec<String> {
+fn xml_tag_items(section: &str, tag: &str) -> Vec<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
     let mut out = Vec::new();
     let mut p = 0usize;
-    while let Some(found) = section[p..].find("<item>") {
-        let start = p + found + 6;
+    while let Some(found) = section[p..].find(&open) {
+        let start = p + found + open.len();
         let mut depth = 1usize;
         let mut at = start;
         let end;
         loop {
-            let next_open = section[at..].find("<item>").map(|x| at + x);
-            let next_close = section[at..].find("</item>").map(|x| at + x);
+            let next_open = section[at..].find(&open).map(|x| at + x);
+            let next_close = section[at..].find(&close).map(|x| at + x);
             match (next_open, next_close) {
                 (Some(o), Some(c)) if o < c => {
                     depth += 1;
-                    at = o + 6;
+                    at = o + open.len();
                 }
                 (_, Some(c)) => {
                     depth -= 1;
@@ -777,18 +815,22 @@ fn xml_items(section: &str) -> Vec<String> {
                         end = c;
                         break;
                     }
-                    at = c + 7;
+                    at = c + close.len();
                 }
                 _ => return out,
             }
         }
         out.push(section[start..end].to_string());
-        p = end + 7;
+        p = end + close.len();
         if out.len() > 500 {
             break;
         }
     }
     out
+}
+
+fn xml_items(section: &str) -> Vec<String> {
+    xml_tag_items(section, "item")
 }
 
 fn xml_section<'a>(xml: &'a str, name: &str) -> &'a str {
@@ -948,6 +990,19 @@ mod tests {
         assert!(c1.contains("HIGH") && c1.contains("22") && c1.contains("sensitive"), "{c1}");
         let c2 = sg_comment(&g[1]);
         assert!(c2.contains("3306"));
+    }
+
+    #[test]
+    fn iam_user_xml() {
+        let xml = r#"<ListUsersResponse><ListUsersResult><Users>
+<member><UserName>alice</UserName><Arn>arn:aws:iam::1:user/alice</Arn></member>
+<member><UserName>svc</UserName><Arn>arn:aws:iam::1:user/svc</Arn></member>
+</Users><IsTruncated>false</IsTruncated></ListUsersResult></ListUsersResponse>"#;
+        let users = xml_tag_items(xml_section(xml, "Users"), "member");
+        assert_eq!(users.len(), 2);
+        assert_eq!(tag(&users[0], "UserName").as_deref(), Some("alice"));
+        let mfa = r#"<ListMFADevicesResponse><ListMFADevicesResult><MFADevices><member><SerialNumber>arn:aws:iam::1:mfa/alice</SerialNumber></member></MFADevices></ListMFADevicesResult></ListMFADevicesResponse>"#;
+        assert_eq!(xml_tag_items(xml_section(mfa, "MFADevices"), "member").len(), 1);
     }
 
     #[test]
