@@ -97,7 +97,8 @@ env RUSTUP_TOOLCHAIN=stable \
 - Sigma: YAML rule loader, field modifiers (including CIDR), boolean conditions, logsource
   service/category filters, and count/sum/avg/min/max aggregations over timeframes
   (`app/src/sigma.rs`).
-- Crypto primitives: AES-256-GCM, ChaCha20-Poly1305, HMAC-SHA256, X25519, Ed25519 and secure
+- Crypto primitives: AES-256-GCM, ChaCha20-Poly1305, HMAC-SHA256, PBKDF2 (SHA-1/256/512),
+  scrypt, Argon2id, RSA key generation and PKCS#1 v1.5 sign/verify, X25519, Ed25519 and secure
   random (`app/src/cryptoprim.rs`).
 - Symbolic solver: u8/u16/u32/u64 bit-vector constraints with add/sub/mul/bitwise/shift,
   comparisons and boolean conditions over the pure-Rust varisat SAT backend
@@ -136,8 +137,8 @@ push, update this file.
    more MVT indicators.
 7. DONE: low-impact web checks. Next add Nuclei-style template loading and TLS token checks.
 8. DONE: Sigma rule parser, EVTX matcher, logsource filters and aggregation/timeframe windows.
-9. DONE: AES-GCM, ChaCha20-Poly1305, HMAC, X25519 and Ed25519. Next add key derivation
-   (PBKDF2/scrypt/Argon2) and certificate signing helpers.
+9. DONE: AES-GCM, ChaCha20-Poly1305, HMAC, PBKDF2, scrypt, Argon2id, RSA sign/verify, X25519
+   and Ed25519. Certificate CSR generation remains a follow-up.
 10. DONE: SAT-backed bit-vector constraint solver. Next lift the micro-emulator into a bounded
     symbolic executor and add taint.
 11. DONE: TCP payload/stream summaries, HTTP detail, ICMP/ARP/DHCP and payload alerts. Next add

@@ -1,11 +1,13 @@
-//! Native RustCrypto primitive lab: AES-256-GCM, ChaCha20-Poly1305, HMAC-SHA256, X25519 and
-//! Ed25519 with key/verify helpers. The OpenSSL / libsodium job, no C toolchain or system crypto.
+//! Native RustCrypto primitive lab: AES-256-GCM, ChaCha20-Poly1305, HMAC-SHA256, X25519,
+//! Ed25519, PBKDF2, scrypt and Argon2 with key/verify helpers. The OpenSSL / libsodium job,
+//! no C toolchain or system crypto.
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce as AesNonce};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce as ChaChaNonce};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use hmac::{Hmac, Mac};
+use rsa::{RsaPrivateKey, RsaPublicKey};
 use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -20,6 +22,12 @@ pub fn run(spec: &str) -> Vec<String> {
         "aesgcm-decrypt" => aes(parts.get(1), parts.get(2), parts.get(3), false),
         "chacha" => chacha(parts.get(1), parts.get(2), parts.get(3), true),
         "chacha-decrypt" => chacha(parts.get(1), parts.get(2), parts.get(3), false),
+        "pbkdf2" => pbkdf2_kdf(&parts),
+        "scrypt" => scrypt_kdf(&parts),
+        "argon2" | "argon2id" => argon2_kdf(&parts),
+        "rsa-keygen" => rsa_keygen(&parts),
+        "rsa-sign" => rsa_sign(&parts),
+        "rsa-verify" => rsa_verify(&parts),
         "hmac" => {
             let (Some(key), Some(data)) = (parts.get(1), parts.get(2)) else {
                 return vec!["Usage: hmac | key_hex | data_hex".into()];
@@ -91,7 +99,7 @@ pub fn run(spec: &str) -> Vec<String> {
             }
             vec![format!("{n} random bytes  {}", hex(&b))]
         }
-        _ => vec![format!("Unknown mode {mode}. Use aesgcm, aesgcm-decrypt, chacha, chacha-decrypt, hmac, x25519, ed25519 or random.")],
+        _ => vec![format!("Unknown mode {mode}. Use aesgcm, aesgcm-decrypt, chacha, chacha-decrypt, hmac, pbkdf2, scrypt, argon2, rsa-keygen, rsa-sign, rsa-verify, x25519, ed25519 or random.")],
     }
 }
 
@@ -143,6 +151,211 @@ fn chacha(key: Option<&&str>, nonce: Option<&&str>, data: Option<&&str>, encrypt
     }
 }
 
+fn blob(s: &str) -> Result<Vec<u8>, String> {
+    let s = s.trim();
+    if let Some(b) = s.strip_prefix("b64:") {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.decode(b.trim()).map_err(|e| format!("bad base64: {e}"))
+    } else if let Some(h) = s.strip_prefix("hex:") {
+        unhex(h).map_err(|_| "bad hex after hex:".to_string())
+    } else if s.contains("-----BEGIN") {
+        Ok(s.replace("\\n", "\n").into_bytes())
+    } else {
+        Ok(s.as_bytes().to_vec())
+    }
+}
+
+fn load_private(s: &str) -> Result<rsa::RsaPrivateKey, String> {
+    use rsa::pkcs1::DecodeRsaPrivateKey;
+    use rsa::pkcs8::DecodePrivateKey;
+    let b = blob(s)?;
+    if b.starts_with(b"-----") {
+        let text = String::from_utf8_lossy(&b).to_string();
+        RsaPrivateKey::from_pkcs8_pem(&text).or_else(|_| RsaPrivateKey::from_pkcs1_pem(&text)).map_err(|e| format!("private key: {e}"))
+    } else {
+        RsaPrivateKey::from_pkcs8_der(&b).or_else(|_| RsaPrivateKey::from_pkcs1_der(&b)).map_err(|e| format!("private key DER: {e}"))
+    }
+}
+
+fn load_public(s: &str) -> Result<rsa::RsaPublicKey, String> {
+    use rsa::pkcs1::DecodeRsaPublicKey;
+    use rsa::pkcs8::DecodePublicKey;
+    let b = blob(s)?;
+    if b.starts_with(b"-----") {
+        let text = String::from_utf8_lossy(&b).to_string();
+        RsaPublicKey::from_public_key_pem(&text).or_else(|_| RsaPublicKey::from_pkcs1_pem(&text)).map_err(|e| format!("public key: {e}"))
+    } else {
+        RsaPublicKey::from_public_key_der(&b).or_else(|_| RsaPublicKey::from_pkcs1_der(&b)).map_err(|e| format!("public key DER: {e}"))
+    }
+}
+
+fn rsa_keygen(parts: &[&str]) -> Vec<String> {
+    use base64::Engine as _;
+    use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
+    let bits = parts.get(1).and_then(|x| x.trim().parse::<usize>().ok()).unwrap_or(2048).clamp(1024, 8192);
+    let key = match RsaPrivateKey::new(&mut rsa::rand_core::OsRng, bits) {
+        Ok(k) => k,
+        Err(e) => return vec![format!("RSA key generation failed: {e}")],
+    };
+    let priv_b64 = match key.to_pkcs8_der() {
+        Ok(d) => base64::engine::general_purpose::STANDARD.encode(d.as_bytes()),
+        Err(e) => return vec![format!("private key encoding failed: {e}")],
+    };
+    let pub_b64 = key.to_public_key().to_public_key_der().map(|d| base64::engine::general_purpose::STANDARD.encode(d.as_bytes())).unwrap_or_default();
+    let mut out = vec![
+        format!("RSA {bits}-bit key generated"),
+        format!("Private PKCS#8:  b64:{priv_b64}"),
+        format!("Public SPKI:     b64:{pub_b64}"),
+        "Keep the private key local. Sign with: rsa-sign | b64:<private> | data | sha256".into(),
+    ];
+    if let Ok(pem) = key.to_pkcs8_pem(LineEnding::LF) {
+        out.push(format!("Private PEM (first line)  {}", pem.lines().next().unwrap_or("")));
+    }
+    out
+}
+
+fn rsa_sign(parts: &[&str]) -> Vec<String> {
+    use rsa::pkcs1v15::SigningKey;
+    use rsa::signature::{SignatureEncoding, Signer};
+    let Some(key_s) = parts.get(1) else {
+        return vec!["Usage: rsa-sign | b64:<PKCS#8 or PKCS#1 key> | data | sha256|sha512".into()];
+    };
+    let data = parts.get(2).copied().unwrap_or("");
+    if data.is_empty() {
+        return vec!["Provide data to sign (prefix hex: or b64: for binary).".into()];
+    }
+    let Ok(data) = blob(data) else { return vec!["data is not valid hex or base64".into()] };
+    let key = match load_private(key_s) {
+        Ok(k) => k,
+        Err(e) => return vec![e],
+    };
+    let algo = parts.get(3).map(|x| x.trim().to_ascii_lowercase()).unwrap_or_else(|| "sha256".into());
+    let sig = match algo.as_str() {
+        "sha256" => SigningKey::<Sha256>::new(key).sign(&data).to_vec(),
+        "sha512" => SigningKey::<sha2::Sha512>::new(key).sign(&data).to_vec(),
+        _ => return vec![format!("Unknown hash {algo}; use sha256 or sha512.")],
+    };
+    vec![
+        format!("RSA PKCS#1 v1.5 / {}  {} bytes", algo.to_ascii_uppercase(), sig.len()),
+        format!("Signature  {}", hex(&sig)),
+        "Verify with: rsa-verify | b64:<public> | data | <signature_hex> | sha256".into(),
+    ]
+}
+
+fn rsa_verify(parts: &[&str]) -> Vec<String> {
+    use rsa::pkcs1v15::{Signature, VerifyingKey};
+    use rsa::signature::Verifier;
+    let (Some(key_s), Some(data_s), Some(sig_s)) = (parts.get(1), parts.get(2), parts.get(3)) else {
+        return vec!["Usage: rsa-verify | b64:<SPKI or PKCS#1 public key> | data | signature_hex | sha256|sha512".into()];
+    };
+    let Ok(data) = blob(data_s) else { return vec!["data is not valid hex or base64".into()] };
+    let Ok(sig) = unhex(sig_s.trim()) else { return vec!["signature is not hex".into()] };
+    let key = match load_public(key_s) {
+        Ok(k) => k,
+        Err(e) => return vec![e],
+    };
+    let algo = parts.get(4).map(|x| x.trim().to_ascii_lowercase()).unwrap_or_else(|| "sha256".into());
+    let Ok(sig) = Signature::try_from(sig.as_slice()) else { return vec!["signature length does not match the key".into()] };
+    let ok = match algo.as_str() {
+        "sha256" => VerifyingKey::<Sha256>::new(key).verify(&data, &sig).is_ok(),
+        "sha512" => VerifyingKey::<sha2::Sha512>::new(key).verify(&data, &sig).is_ok(),
+        _ => return vec![format!("Unknown hash {algo}; use sha256 or sha512.")],
+    };
+    if ok { vec!["Signature valid".into()] } else { vec!["Signature INVALID".into()] }
+}
+
+fn input_bytes(s: &str) -> Result<Vec<u8>, ()> {
+    match s.strip_prefix("hex:") {
+        Some(h) => unhex(h),
+        None => Ok(s.as_bytes().to_vec()),
+    }
+}
+
+fn pbkdf2_kdf(parts: &[&str]) -> Vec<String> {
+    let password = parts.get(1).copied().unwrap_or("");
+    let salt = parts.get(2).copied().unwrap_or("");
+    if password.is_empty() || salt.is_empty() {
+        return vec!["Usage: pbkdf2 | password | salt | iterations (default 600000) | length (default 32) | sha256|sha1|sha512".into(), "Prefix a value with hex: to use raw bytes.".into()];
+    }
+    let (Ok(password), Ok(salt)) = (input_bytes(password), input_bytes(salt)) else {
+        return vec!["password or salt has invalid hex after the hex: prefix".into()];
+    };
+    let iterations = parts.get(3).and_then(|x| x.trim().parse::<u32>().ok()).unwrap_or(600_000).max(1);
+    let length = parts.get(4).and_then(|x| x.trim().parse::<usize>().ok()).unwrap_or(32).clamp(1, 1024);
+    let algo = parts.get(5).map(|x| x.trim().to_ascii_lowercase()).unwrap_or_else(|| "sha256".into());
+    let mut out = vec![0u8; length];
+    let ok = match algo.as_str() {
+        "sha1" => pbkdf2::pbkdf2_hmac::<sha1::Sha1>(&password, &salt, iterations, &mut out),
+        "sha256" => pbkdf2::pbkdf2_hmac::<Sha256>(&password, &salt, iterations, &mut out),
+        "sha512" => pbkdf2::pbkdf2_hmac::<sha2::Sha512>(&password, &salt, iterations, &mut out),
+        _ => return vec![format!("Unknown PBKDF2 hash {algo}; use sha1, sha256 or sha512.")],
+    };
+    let _ = ok;
+    vec![
+        format!("PBKDF2-HMAC-{}  iterations {iterations}, salt {} bytes, output {length} bytes", algo.to_ascii_uppercase(), salt.len()),
+        format!("Derived key     {}", hex(&out)),
+    ]
+}
+
+fn scrypt_kdf(parts: &[&str]) -> Vec<String> {
+    let password = parts.get(1).copied().unwrap_or("");
+    let salt = parts.get(2).copied().unwrap_or("");
+    if password.is_empty() || salt.is_empty() {
+        return vec!["Usage: scrypt | password | salt | log_n (default 15) | r (default 8) | p (default 1) | length (default 32)".into(), "Prefix a value with hex: to use raw bytes.".into()];
+    }
+    let (Ok(password), Ok(salt)) = (input_bytes(password), input_bytes(salt)) else {
+        return vec!["password or salt has invalid hex after the hex: prefix".into()];
+    };
+    let log_n = parts.get(3).and_then(|x| x.trim().parse::<u8>().ok()).unwrap_or(15).clamp(1, 22);
+    let r = parts.get(4).and_then(|x| x.trim().parse::<u32>().ok()).unwrap_or(8).clamp(1, 64);
+    let p = parts.get(5).and_then(|x| x.trim().parse::<u32>().ok()).unwrap_or(1).clamp(1, 16);
+    let length = parts.get(6).and_then(|x| x.trim().parse::<usize>().ok()).unwrap_or(32).clamp(1, 1024);
+    let params = match scrypt::Params::new(log_n, r, p, length) {
+        Ok(p) => p,
+        Err(e) => return vec![format!("scrypt parameters rejected: {e}")],
+    };
+    let mut out = vec![0u8; length];
+    if let Err(e) = scrypt::scrypt(&password, &salt, &params, &mut out) {
+        return vec![format!("scrypt failed: {e}")];
+    }
+    vec![
+        format!("scrypt  N=2^{log_n}, r={r}, p={p}, salt {} bytes, output {length} bytes", salt.len()),
+        format!("Derived key     {}", hex(&out)),
+    ]
+}
+
+fn argon2_kdf(parts: &[&str]) -> Vec<String> {
+    use argon2::{Algorithm, Argon2, Params, Version};
+    let password = parts.get(1).copied().unwrap_or("");
+    let salt = parts.get(2).copied().unwrap_or("");
+    if password.is_empty() || salt.is_empty() {
+        return vec!["Usage: argon2 | password | salt | memory_KiB (default 65536) | iterations (default 3) | parallelism (default 4) | length (default 32)".into(), "Prefix a value with hex: to use raw bytes. Variant is Argon2id.".into()];
+    }
+    let (Ok(password), Ok(salt)) = (input_bytes(password), input_bytes(salt)) else {
+        return vec!["password or salt has invalid hex after the hex: prefix".into()];
+    };
+    if salt.len() < 8 {
+        return vec![format!("Argon2 needs a salt of at least 8 bytes (got {})", salt.len())];
+    }
+    let memory = parts.get(3).and_then(|x| x.trim().parse::<u32>().ok()).unwrap_or(65_536).clamp(8, 1 << 20);
+    let iterations = parts.get(4).and_then(|x| x.trim().parse::<u32>().ok()).unwrap_or(3).clamp(1, 64);
+    let parallelism = parts.get(5).and_then(|x| x.trim().parse::<u32>().ok()).unwrap_or(4).clamp(1, 64);
+    let length = parts.get(6).and_then(|x| x.trim().parse::<usize>().ok()).unwrap_or(32).clamp(4, 1024);
+    let params = match Params::new(memory, iterations, parallelism, Some(length)) {
+        Ok(p) => p,
+        Err(e) => return vec![format!("Argon2 parameters rejected: {e}")],
+    };
+    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut out = vec![0u8; length];
+    if let Err(e) = argon.hash_password_into(&password, &salt, &mut out) {
+        return vec![format!("Argon2 failed: {e}")];
+    }
+    vec![
+        format!("Argon2id v19  m={memory} KiB, t={iterations}, p={parallelism}, salt {} bytes, output {length} bytes", salt.len()),
+        format!("Derived key   {}", hex(&out)),
+    ]
+}
+
 fn unhex(s: &str) -> Result<Vec<u8>, ()> {
     let s: String = s.chars().filter(|c| !c.is_whitespace() && *c != '_' && *c != ':').collect();
     if s.len() % 2 != 0 {
@@ -187,6 +400,48 @@ mod tests {
         let data = hex(b"Hi There");
         let out = run(&format!("hmac | {key} | {data}"));
         assert!(out[0].contains("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"));
+    }
+
+    #[test]
+    fn pbkdf2_known_vectors() {
+        let out = run("pbkdf2 | password | salt | 1 | 32 | sha256");
+        assert!(out[1].contains("120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"));
+        let out = run("pbkdf2 | password | salt | 1 | 20 | sha1");
+        assert!(out[1].contains("0c60c80f961f0e71f3a9b524af6012062fe037a6"));
+    }
+
+    #[test]
+    fn scrypt_known_vector() {
+        let out = run("scrypt | hex: | hex: | 4 | 1 | 1 | 64");
+        assert!(out[1].contains(
+            "77d6576238657b203b19ca42c18a0497f16b4844e3074ae8dfdffa3fede21442fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906"
+        ));
+    }
+
+    #[test]
+    fn argon2_deterministic() {
+        let a = run("argon2 | password | somesalt | 1024 | 2 | 1 | 32");
+        let b = run("argon2 | password | somesalt | 1024 | 2 | 1 | 32");
+        assert_eq!(a[1], b[1]);
+        assert_eq!(a[1].split_whitespace().last().unwrap().len(), 64);
+        let c = run("argon2 | other | somesalt | 1024 | 2 | 1 | 32");
+        assert_ne!(a[1], c[1]);
+        assert!(run("argon2 | password | short | 1024 | 2 | 1 | 32")[0].contains("at least 8 bytes"));
+    }
+
+    #[test]
+    fn rsa_sign_verify() {
+        let key = run("rsa-keygen | 1024");
+        let priv_line = key.iter().find(|l| l.starts_with("Private PKCS#8:")).unwrap();
+        let pub_line = key.iter().find(|l| l.starts_with("Public SPKI:")).unwrap();
+        let priv_b64 = priv_line.split_whitespace().find(|w| w.starts_with("b64:")).unwrap().to_string();
+        let pub_b64 = pub_line.split_whitespace().find(|w| w.starts_with("b64:")).unwrap().to_string();
+        let sig = run(&format!("rsa-sign | {priv_b64} | hello | sha256"));
+        let sig_hex = sig[1].split_whitespace().last().unwrap().to_string();
+        let ok = run(&format!("rsa-verify | {pub_b64} | hello | {sig_hex} | sha256"));
+        assert_eq!(ok[0], "Signature valid");
+        let bad = run(&format!("rsa-verify | {pub_b64} | hellp | {sig_hex} | sha256"));
+        assert_eq!(bad[0], "Signature INVALID");
     }
 
     #[test]
