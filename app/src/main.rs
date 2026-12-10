@@ -23,6 +23,7 @@ mod jwt;
 mod demangle;
 mod detect;
 mod dex;
+mod disk;
 mod dotnet;
 mod emu;
 mod evtx;
@@ -111,13 +112,14 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "SBOM / dependency audit", desc: "Build a CycloneDX SBOM from Cargo, npm, pip, Go, Maven, NuGet and OS package manifests, with offline advisory hints.", group: "Supply chain", key: "sbom" },
     Builtin { name: "IaC / cloud misconfig", desc: "Scan Dockerfiles, Compose, Kubernetes, Terraform and GitHub Actions for privileged containers, public storage and wildcard IAM.", group: "Supply chain", key: "iac" },
     Builtin { name: "Host audit", desc: "Endpoint checks: root accounts, SSH policy, wildcard listeners, suspicious processes, cron persistence, SUID binaries, kernel hardening and Docker exposure.", group: "Blue team", key: "host" },
+    Builtin { name: "Disk image / filesystem", desc: "MBR and GPT partition tables, FAT12/16/32 directory listing, long names, deleted entries and a file timeline.", group: "Forensics", key: "disk" },
     Builtin { name: "SDR / IQ analyser", desc: "Read cu8, cs8, cs16, cf32 and WAV IQ captures: FFT carriers, occupied bandwidth, spectrum, waterfall and modulation hints.", group: "Hardware", key: "sdr" },
     Builtin { name: "RFID decoder (Proxmark)", desc: "Decode EM4100, HID Wiegand 26/34 and Mifare/DESFire UIDs from raw bits or hex.", group: "Hardware", key: "rfid" },
     Builtin { name: "OSINT location (cameras)", desc: "Reverse geocode and nearby surveillance / ALPR cameras.", group: "OSINT and live data", key: "osint" },
     Builtin { name: "Exploit kit", desc: "De Bruijn pattern, offset finder, bad characters, shellcode and corpus mutations.", group: "Exploitation", key: "exploit" },
 ];
 
-const BUILTIN_GROUPS: &[&str] = &["Analysis", "Encoding and crypto", "Network", "Supply chain", "Blue team", "Hardware", "OSINT and live data", "Exploitation"];
+const BUILTIN_GROUPS: &[&str] = &["Analysis", "Encoding and crypto", "Network", "Supply chain", "Blue team", "Forensics", "Hardware", "OSINT and live data", "Exploitation"];
 
 fn builtin_matches(b: &Builtin, q: &str) -> bool {
     q.is_empty() || b.name.to_lowercase().contains(q) || b.desc.to_lowercase().contains(q) || b.group.to_lowercase().contains(q)
@@ -317,6 +319,7 @@ enum View {
     HostAudit,
     Rfid,
     Sdr,
+    Disk,
     Coverage,
     Updates,
     Settings,
@@ -385,6 +388,10 @@ struct Toolkit {
     sdr_out: Option<Vec<String>>,
     sdr_busy: bool,
     _sdr_job: Option<Task<()>>,
+    disk_input: String,
+    disk_out: Option<Vec<String>>,
+    disk_busy: bool,
+    _disk_job: Option<Task<()>>,
     crypto_input: String,
     crypto_out: Option<Vec<String>>,
     jwt_input: String,
@@ -579,6 +586,10 @@ impl Toolkit {
             sdr_out: None,
             sdr_busy: false,
             _sdr_job: None,
+            disk_input: String::new(),
+            disk_out: None,
+            disk_busy: false,
+            _disk_job: None,
             crypto_input: String::new(),
             crypto_out: None,
             jwt_input: String::new(),
@@ -726,6 +737,7 @@ impl Toolkit {
             }
             "rfid" => self.go(View::Rfid, cx),
             "sdr" => self.go(View::Sdr, cx),
+            "disk" => self.go(View::Disk, cx),
             "term" => {
                 self.term.open();
                 self.term_tick(cx);
@@ -1001,6 +1013,32 @@ impl Toolkit {
         }));
     }
 
+    fn start_disk(&mut self, cx: &mut Context<Self>) {
+        if self.disk_busy {
+            return;
+        }
+        let input = self.disk_input.trim().to_string();
+        if input.is_empty() {
+            self.disk_out = Some(vec!["Enter a disk image path first.".into()]);
+            return cx.notify();
+        }
+        self.disk_busy = true;
+        self.disk_out = Some(vec![format!("Reading {input}...")]);
+        cx.notify();
+        self._disk_job = Some(cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { disk::scan(std::path::Path::new(&input)) }).await;
+            this.update(cx, |this, cx| {
+                this.disk_busy = false;
+                this.disk_out = Some(match res {
+                    Ok(lines) => lines,
+                    Err(e) => vec![e],
+                });
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn start_crack(&mut self, cx: &mut Context<Self>) {
         let target = self.crack_input.trim().to_string();
         if target.is_empty() {
@@ -1054,6 +1092,7 @@ impl Toolkit {
             View::SupplyChain => Some(&mut self.sc_input),
             View::Rfid => Some(&mut self.rfid_input),
             View::Sdr => Some(&mut self.sdr_input),
+            View::Disk => Some(&mut self.disk_input),
             View::Clippy => Some(&mut self.clippy_input),
             _ => None,
         };
@@ -1099,8 +1138,9 @@ impl Toolkit {
             "enter" if matches!(self.view, View::HostAudit) => return self.start_hostaudit(cx),
             "enter" if matches!(self.view, View::Rfid) => return self.run_rfid(cx),
             "enter" if matches!(self.view, View::Sdr) => return self.start_sdr(cx),
+            "enter" if matches!(self.view, View::Disk) => return self.start_disk(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -1946,7 +1986,6 @@ impl Toolkit {
                                 .child(format!("[{i:>4}] {}->{}", m.class.replace('/', "."), m.name)),
                         );
                     }
-                    let smali = info.smali.get(sel).map(|m| m.lines.clone()).unwrap_or_else(|| vec!["Select a method to see Smali.".into()]);
                     div()
                         .flex()
                         .flex_col()
@@ -2596,6 +2635,32 @@ impl Toolkit {
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("sdr-clip", "SDR analysis", body, cx))).child(mono_block(o))
             })
             .child(div().text_xs().text_color(rgb(th().dim)).child("Read-only: parses a file, never opens a radio device and never transmits."))
+            .into_any_element()
+    }
+
+    fn render_disk(&self, cx: &mut Context<Self>) -> AnyElement {
+        let run_label = if self.disk_busy { "Reading..." } else { "Scan (Enter)" };
+        div()
+            .id("disk")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().child(self.back(cx)).child(button("run-disk", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_disk(cx)))))
+            .child(div().text_lg().child("Disk image / filesystem (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child(
+                "Sleuth Kit / Autopsy / Plaso style read-only pass: MBR and GPT partition tables, FAT12/16/32 directory traversal with long names and deleted entries, and a timeline. The image is read in place, never mounted or modified.",
+            ))
+            .child(heading("Disk image path - type or Ctrl+V, then Enter"))
+            .child(mono_block(vec![format!("{}|", self.disk_input)]))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: usb.img   disk.dd   firmware.bin   /dev/sdb (read-only; use a copy for writes)"))
+            .when_some(self.disk_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("disk-clip", "Disk image", body, cx))).child(mono_block(o))
+            })
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Read-only: no mount, no writes. NTFS, exFAT and ext directory passes are the next queue item."))
             .into_any_element()
     }
 
@@ -4471,6 +4536,7 @@ impl Render for Toolkit {
             View::HostAudit => self.render_hostaudit(cx),
             View::Rfid => self.render_rfid(cx),
             View::Sdr => self.render_sdr(cx),
+            View::Disk => self.render_disk(cx),
             View::PortScan => self.render_scan(cx),
             View::WebDisco => self.render_web(cx),
             View::Fingerprint => self.render_fp(cx),

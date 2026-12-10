@@ -71,6 +71,8 @@ env RUSTUP_TOOLCHAIN=stable \
   `dalvik` crates (`app/src/dex.rs`, `app/src/smali.rs`).
 - APK: `classes.dex` is extracted from the archive and shown as Smali in the Archive tab
   (`app/src/archive.rs`).
+- Disk images: MBR and GPT partition tables, FAT12/16/32 listing with long names, deleted entries
+  and a file timeline (`app/src/disk.rs`). NTFS, exFAT and ext directory passes are next.
 - Existing utilities: CyberChef pipeline, hash cracker, RSA attacks, exploit kit, port scan, web
   discovery, fingerprint, TLS, JWT, hash ID, base/checksum/UUID/PEM/CIDR/epoch, flights, OSINT
   cameras, threat intel, Arch/Kali terminal.
@@ -81,8 +83,8 @@ Do these one at a time. Each one is a batch: implement, test, reload preserving 
 push, update this file.
 
 1. DONE: APK `classes.dex` extraction and Smali in the Archive tab.
-2. Disk images: MBR/GPT partition tables, FAT12/16/32 and ext2/3/4 read-only listing, deleted
-   entries, timeline (Sleuth Kit/Autopsy/Plaso).
+2. DONE: MBR/GPT and FAT12/16/32; next add ext2/3/4, NTFS and exFAT directory passes and carved
+   deleted files.
 3. Memory images: process and module scan from raw dumps (`MZ`/ELF, pool tags, strings), a
    Volatility/MemProcFS read-side view.
 4. Live process/debugger: `/proc` maps, threads, modules, ptrace attach, breakpoints, register and
