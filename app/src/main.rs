@@ -3412,7 +3412,7 @@ impl Toolkit {
             )
             .child(div().text_lg().child("Process / debugger (native)"))
             .child(div().text_sm().text_color(rgb(th().muted)).child(
-                "Frida / x64dbg read side on Linux: list /proc, inspect maps, threads, file descriptors, sockets and environment names, ptrace-attach for registers, bytes at RIP, the stack and an RBP-chain call stack with module offsets and on-disk ELF symbols, per-thread backtraces, read /proc/pid/mem, set a one-shot software breakpoint, or single-step and disassemble each instruction.",
+                "Frida / x64dbg read side on Linux: list /proc, inspect maps, threads, file descriptors, sockets and environment names, ptrace-attach for registers, bytes at RIP, the stack and an RBP-chain call stack with module offsets, on-disk ELF symbols and DWARF file:line, per-thread backtraces, read /proc/pid/mem, set a one-shot software breakpoint, or single-step and disassemble each instruction.",
             ))
             .child(heading("Command - list | PID | attach PID | threads PID | bp PID ADDR | step PID N | PID ADDRESS LENGTH - then Enter"))
             .child(mono_block(vec![format!("{}|", self.proc_input)]))

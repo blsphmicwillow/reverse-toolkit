@@ -2,9 +2,12 @@
 //! threads, file descriptors, sockets, environment names, ptrace attach with register capture,
 //! and /proc/pid/mem reads. The Frida / x64dbg read side, without a Python or GDB dependency.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::rc::Rc;
 
 pub fn list() -> Vec<String> {
     #[cfg(target_os = "linux")]
@@ -502,7 +505,42 @@ fn symbolize(path: &str, addr: u64, map_start: u64, map_off: u64) -> Option<Stri
             }
         }
     }
-    best.filter(|(v, _)| rel - *v <= 0x2000).map(|(v, name)| format!("{name}+{:#x}", rel - v))
+    let sym = best.filter(|(v, _)| rel - *v <= 0x2000).map(|(v, name)| format!("{name}+{:#x}", rel - v));
+    let has_debug = elf.section_headers.iter().any(|sh| elf.shdr_strtab.get_at(sh.sh_name) == Some(".debug_line"));
+    let line = if has_debug { dwarf_line(path, rel) } else { None };
+    match (sym, line) {
+        (Some(sym), Some(line)) => Some(format!("{sym}  {line}")),
+        (Some(sym), None) => Some(sym),
+        (None, Some(line)) => Some(line),
+        (None, None) => None,
+    }
+}
+
+/// File:line from DWARF when the on-disk ELF carries debug line information.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+thread_local! {
+    static DWARF_CACHE: RefCell<HashMap<String, Option<Rc<addr2line::Loader>>>> = RefCell::new(HashMap::new());
+}
+
+fn dwarf_line(path: &str, rel: u64) -> Option<String> {
+    let loader = DWARF_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.contains_key(path) {
+            cache.insert(path.to_string(), addr2line::Loader::new(path).ok().map(Rc::new));
+        }
+        cache.get(path).and_then(|x| x.clone())
+    })?;
+    let mut frames = loader.find_frames(rel).ok()?;
+    while let Some(frame) = frames.next().ok()? {
+        if let Some(loc) = frame.location {
+            let file = loc.file.unwrap_or("");
+            if !file.is_empty() {
+                let short = file.rsplit('/').next().unwrap_or(file);
+                return Some(format!("{short}:{}", loc.line.unwrap_or(0)));
+            }
+        }
+    }
+    None
 }
 
 pub fn read_mem(pid: u32, addr: u64, len: usize) -> Result<Vec<String>, String> {
@@ -613,6 +651,29 @@ mod tests {
         assert!(out.iter().any(|l| l.contains("rip")), "{out:?}");
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn dwarf_line_for_self() {
+        let exe = std::env::current_exe().expect("exe");
+        let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let maps = fs::read_to_string("/proc/self/maps").expect("maps");
+        let mut bias = None;
+        for line in maps.lines() {
+            if !line.ends_with(name) {
+                continue;
+            }
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let Some((a, _)) = f.first().and_then(|r| r.split_once('-')) else { continue };
+            let Ok(a) = u64::from_str_radix(a, 16) else { continue };
+            let off = f.get(2).and_then(|x| u64::from_str_radix(x, 16).ok()).unwrap_or(0);
+            bias = Some(a.saturating_sub(off));
+            break;
+        }
+        let bias = bias.expect("exe mapping");
+        let addr = dwarf_line as usize as u64;
+        let line = dwarf_line(exe.to_str().unwrap(), addr.saturating_sub(bias));
+        assert!(line.as_deref().is_some_and(|l| l.contains("proc.rs")), "{line:?}");
     }
 
     #[test]
