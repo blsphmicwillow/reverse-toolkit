@@ -13,6 +13,7 @@ mod checksum;
 mod cidr;
 mod epoch;
 mod flights;
+mod fuzz;
 mod hostaudit;
 mod osint;
 mod numbase;
@@ -121,6 +122,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "RFID decoder (Proxmark)", desc: "Decode EM4100, HID Wiegand 26/34 and Mifare/DESFire UIDs from raw bits or hex.", group: "Hardware", key: "rfid" },
     Builtin { name: "OSINT location (cameras)", desc: "Reverse geocode and nearby surveillance / ALPR cameras.", group: "OSINT and live data", key: "osint" },
     Builtin { name: "Exploit kit", desc: "De Bruijn pattern, offset finder, bad characters, shellcode and corpus mutations.", group: "Exploitation", key: "exploit" },
+    Builtin { name: "Fuzzer", desc: "Black-box mutation fuzzer: spawn a target, detect crashes/timeouts, deduplicate and save triggering inputs.", group: "Exploitation", key: "fuzz" },
 ];
 
 const BUILTIN_GROUPS: &[&str] = &["Analysis", "Encoding and crypto", "Network", "Supply chain", "Blue team", "Forensics", "Hardware", "OSINT and live data", "Exploitation"];
@@ -326,6 +328,7 @@ enum View {
     Disk,
     Memory,
     Proc,
+    Fuzz,
     Coverage,
     Updates,
     Settings,
@@ -406,6 +409,10 @@ struct Toolkit {
     proc_out: Option<Vec<String>>,
     proc_busy: bool,
     _proc_job: Option<Task<()>>,
+    fuzz_input: String,
+    fuzz_out: Option<Vec<String>>,
+    fuzz_busy: bool,
+    _fuzz_job: Option<Task<()>>,
     crypto_input: String,
     crypto_out: Option<Vec<String>>,
     jwt_input: String,
@@ -612,6 +619,10 @@ impl Toolkit {
             proc_out: None,
             proc_busy: false,
             _proc_job: None,
+            fuzz_input: String::new(),
+            fuzz_out: None,
+            fuzz_busy: false,
+            _fuzz_job: None,
             crypto_input: String::new(),
             crypto_out: None,
             jwt_input: String::new(),
@@ -762,6 +773,7 @@ impl Toolkit {
             "disk" => self.go(View::Disk, cx),
             "memory" => self.go(View::Memory, cx),
             "proc" => self.go(View::Proc, cx),
+            "fuzz" => self.go(View::Fuzz, cx),
             "term" => {
                 self.term.open();
                 self.term_tick(cx);
@@ -1130,6 +1142,29 @@ impl Toolkit {
         }));
     }
 
+    fn start_fuzz(&mut self, cx: &mut Context<Self>) {
+        if self.fuzz_busy {
+            return;
+        }
+        let spec = self.fuzz_input.trim().to_string();
+        if spec.is_empty() {
+            self.fuzz_out = Some(vec!["Enter: target | args | iterations | timeout_ms".into()]);
+            return cx.notify();
+        }
+        self.fuzz_busy = true;
+        self.fuzz_out = Some(vec![format!("Fuzzing {spec}...")]);
+        cx.notify();
+        self._fuzz_job = Some(cx.spawn(async move |this, cx| {
+            let lines = cx.background_executor().spawn(async move { fuzz::run(&spec) }).await;
+            this.update(cx, |this, cx| {
+                this.fuzz_busy = false;
+                this.fuzz_out = Some(lines);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn start_crack(&mut self, cx: &mut Context<Self>) {
         let target = self.crack_input.trim().to_string();
         if target.is_empty() {
@@ -1186,6 +1221,7 @@ impl Toolkit {
             View::Disk => Some(&mut self.disk_input),
             View::Memory => Some(&mut self.mem_input),
             View::Proc => Some(&mut self.proc_input),
+            View::Fuzz => Some(&mut self.fuzz_input),
             View::Clippy => Some(&mut self.clippy_input),
             _ => None,
         };
@@ -1234,8 +1270,9 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Disk) => return self.start_disk(cx),
             "enter" if matches!(self.view, View::Memory) => return self.start_mem(cx),
             "enter" if matches!(self.view, View::Proc) => return self.start_proc(cx),
+            "enter" if matches!(self.view, View::Fuzz) => return self.start_fuzz(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Memory | View::Proc | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Memory | View::Proc | View::Fuzz | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -2819,6 +2856,33 @@ impl Toolkit {
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("proc-clip", "Process inspection", body, cx))).child(mono_block(o))
             })
             .child(div().text_xs().text_color(rgb(th().dim)).child("Read-only. ptrace may be restricted by kernel.yama.ptrace_scope; the error explains the fix."))
+            .into_any_element()
+    }
+
+    fn render_fuzz(&self, cx: &mut Context<Self>) -> AnyElement {
+        let run_label = if self.fuzz_busy { "Fuzzing..." } else { "Fuzz (Enter)" };
+        div()
+            .id("fuzz")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().child(self.back(cx)).child(button("run-fuzz", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_fuzz(cx)))))
+            .child(div().text_lg().child("Mutation fuzzer (native)"))
+            .child(div().text_sm().text_color(rgb(th().warn)).child("For authorized testing only. The target process is executed with generated inputs."))
+            .child(div().text_sm().text_color(rgb(th().muted)).child(
+                "AFL++ / Honggfuzz / LibAFL / Boofuzz style black-box smoke fuzzing: mutate seed inputs, spawn the target with the input file, detect signals and timeouts, deduplicate crashes and save the triggering bytes.",
+            ))
+            .child(heading("Target | args | iterations | timeout_ms - type or Ctrl+V, then Enter"))
+            .child(mono_block(vec![format!("{}|", self.fuzz_input)]))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: /usr/bin/file | @@ | 200 | 500    ./parser | @@ | 1000 | 250    ./prog | - | 100 | 500 (stdin)"))
+            .when_some(self.fuzz_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("fuzz-clip", "Fuzzing", body, cx))).child(mono_block(o))
+            })
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Crashes are saved under /tmp/opencode/fuzz-crashes. No coverage feedback; use AFL++/LibAFL for coverage-guided runs."))
             .into_any_element()
     }
 
@@ -4697,6 +4761,7 @@ impl Render for Toolkit {
             View::Disk => self.render_disk(cx),
             View::Memory => self.render_mem(cx),
             View::Proc => self.render_proc(cx),
+            View::Fuzz => self.render_fuzz(cx),
             View::PortScan => self.render_scan(cx),
             View::WebDisco => self.render_web(cx),
             View::Fingerprint => self.render_fp(cx),
