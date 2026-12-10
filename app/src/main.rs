@@ -3343,7 +3343,7 @@ impl Toolkit {
             .child(div().flex().gap_2().child(self.back(cx)).child(button("run-mem", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_mem(cx)))))
             .child(div().text_lg().child("Memory image (native)"))
             .child(div().text_sm().text_color(rgb(th().muted)).child(
-                "Volatility / MemProcFS style symbol-free pass: raw physical dumps, Windows crash-dump and hibernation headers, and ELF cores. Finds page-aligned PE and ELF modules, nearby module paths, process executable names, complete regf registry hives with Run/Winlogon/Services autoruns, and high-signal strings.",
+                "Volatility / MemProcFS style pass: raw physical dumps, Windows crash-dump and hibernation headers, and ELF cores. Finds page-aligned PE and ELF modules with module-level exports/symbols, nearby module paths, process executable names, complete regf registry hives with Run/Winlogon/Services autoruns, and high-signal strings.",
             ))
             .child(heading("Memory image path - type or Ctrl+V, then Enter"))
             .child(mono_block(vec![format!("{}|", self.mem_input)]))

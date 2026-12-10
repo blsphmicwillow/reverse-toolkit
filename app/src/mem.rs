@@ -35,6 +35,21 @@ pub fn scan(path: &Path) -> Result<Vec<String>, String> {
     for m in &modules {
         lines.push(format!("  {:>#10x}  {:<6} {:>19}  {:>10}  {}", m.offset, m.arch, m.time, m.size, m.name));
     }
+    if !modules.is_empty() {
+        lines.push(String::new());
+        lines.push("PE exports (symbol-aware, first modules)".into());
+        let mut shown = 0;
+        for m in modules.iter().take(8) {
+            let syms = pe_exports(data, m.offset, 12);
+            if !syms.is_empty() {
+                lines.push(format!("  {:#x}  {}", m.offset, syms.join(", ")));
+                shown += 1;
+            }
+        }
+        if shown == 0 {
+            lines.push("  (no export directory found in the first modules)".into());
+        }
+    }
 
     let elf = elf_modules(data, 200);
     if !elf.is_empty() {
@@ -42,6 +57,19 @@ pub fn scan(path: &Path) -> Result<Vec<String>, String> {
         lines.push(format!("ELF images ({})", elf.len()));
         for (off, class, machine) in elf.iter().take(200) {
             lines.push(format!("  {off:>#10x}  {class:<6} {machine}"));
+        }
+        lines.push(String::new());
+        lines.push("ELF symbols (symbol-aware, first images)".into());
+        let mut shown = 0;
+        for (off, _, _) in elf.iter().take(6) {
+            let syms = elf_symbols(data, *off, 10);
+            if !syms.is_empty() {
+                lines.push(format!("  {off:#x}  {}", syms.join(", ")));
+                shown += 1;
+            }
+        }
+        if shown == 0 {
+            lines.push("  (no symbol table in the first images)".into());
         }
     }
 
@@ -172,6 +200,81 @@ fn pe_modules(data: &[u8], max: usize) -> Vec<PeModule> {
             }
         }
         off += 4096;
+    }
+    out
+}
+
+fn pe_exports(data: &[u8], module: usize, max: usize) -> Vec<String> {
+    if module + 0x40 >= data.len() || data.get(module..module + 2) != Some(b"MZ") {
+        return Vec::new();
+    }
+    let pe = module + u32le(data, module + 0x3c) as usize;
+    if data.get(pe..pe + 4) != Some(b"PE  ") {
+        return Vec::new();
+    }
+    let sections = u16le(data, pe + 6) as usize;
+    let opt_size = u16le(data, pe + 20) as usize;
+    let opt = pe + 24;
+    let magic = u16le(data, opt);
+    let dd = opt + if magic == 0x20b { 112 } else { 96 };
+    let export_rva = u32le(data, dd) as usize;
+    if export_rva == 0 {
+        return Vec::new();
+    }
+    let table = opt + opt_size;
+    let rva_to_off = |rva: usize| -> Option<usize> {
+        for i in 0..sections.min(96) {
+            let s = table + i * 40;
+            let vsize = u32le(data, s + 8) as usize;
+            let va = u32le(data, s + 12) as usize;
+            let raw_size = u32le(data, s + 16) as usize;
+            let raw = u32le(data, s + 20) as usize;
+            if rva >= va && rva < va + vsize.max(raw_size) {
+                return module.checked_add(raw + (rva - va));
+            }
+        }
+        None
+    };
+    let Some(dir) = rva_to_off(export_rva) else { return Vec::new() };
+    if dir + 40 > data.len() {
+        return Vec::new();
+    }
+    let count = u32le(data, dir + 24) as usize;
+    let names_rva = u32le(data, dir + 32) as usize;
+    let ords_rva = u32le(data, dir + 36) as usize;
+    let funcs_rva = u32le(data, dir + 28) as usize;
+    let mut out = Vec::new();
+    for i in 0..count.min(max) {
+        let Some(np) = rva_to_off(names_rva + i * 4).filter(|p| p + 4 <= data.len()) else { continue };
+        let name_rva = u32le(data, np) as usize;
+        let Some(nof) = rva_to_off(name_rva) else { continue };
+        let end = data[nof..].iter().position(|b| *b == 0).map(|n| nof + n).unwrap_or(nof);
+        let name = String::from_utf8_lossy(&data[nof..end]).chars().take(60).collect::<String>();
+        let Some(op) = rva_to_off(ords_rva + i * 2).filter(|p| p + 2 <= data.len()) else { continue };
+        let ordinal = u16le(data, op) as usize;
+        let Some(fp) = rva_to_off(funcs_rva + ordinal * 4).filter(|p| p + 4 <= data.len()) else { continue };
+        let func = u32le(data, fp);
+        out.push(format!("{name}@{func:#x}"));
+    }
+    out
+}
+
+fn elf_symbols(data: &[u8], off: usize, max: usize) -> Vec<String> {
+    let Some(rest) = data.get(off..) else { return Vec::new() };
+    let Ok(elf) = goblin::elf::Elf::parse(rest) else { return Vec::new() };
+    let mut out = Vec::new();
+    for sym in elf.syms.iter() {
+        if sym.st_value == 0 || sym.st_name == 0 {
+            continue;
+        }
+        if let Some(name) = elf.strtab.get_at(sym.st_name) {
+            if !name.is_empty() && !name.starts_with("__") {
+                out.push(format!("{name}@{:#x}", sym.st_value));
+                if out.len() >= max {
+                    break;
+                }
+            }
+        }
     }
     out
 }
@@ -405,6 +508,13 @@ mod tests {
         let hives = find_hives(&img, 4);
         assert_eq!(hives.len(), 1);
         assert!(hives[0].1.autoruns.iter().any(|a| a.contains("calc.exe")));
+    }
+
+    #[test]
+    fn reads_own_elf_symbols() {
+        let data = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let syms = elf_symbols(&data, 0, 8);
+        assert!(!syms.is_empty(), "the test binary should carry a symtab");
     }
 
     #[test]
