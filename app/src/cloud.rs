@@ -386,7 +386,49 @@ pub fn live_aws() -> Vec<String> {
         Err(e) => lines.push(format!("  request failed: {e}")),
     }
     lines.push(String::new());
-    lines.push("Read-only: STS, S3 listing/encryption/public-access block, IAM password policy/users/MFA, EC2 security groups and RDS instances. Secrets are never printed.".into());
+    let gd_host = format!("guardduty.{region}.amazonaws.com");
+    let body = "Action=ListDetectors&Version=2017-11-28";
+    let (auth, headers) = sigv4("POST", &gd_host, "/", "", "guardduty", &region, body, &key, &secret, token.as_deref(), &amz_date, &date_stamp);
+    lines.push(format!("GuardDuty ({region})"));
+    match signed_call("POST", &format!("https://{gd_host}/"), &headers, &auth, Some(body)) {
+        Ok(xml) if xml.contains("<Error>") => lines.push(format!("  access denied ({})", tag(&xml, "Code").unwrap_or_else(|| "error".into()))),
+        Ok(xml) => {
+            let d = guardduty_detectors(&xml);
+            if d.is_empty() {
+                lines.push("  HIGH no GuardDuty detector in this region".into());
+            } else {
+                lines.push(format!("  {} detector(s)", d.len()));
+                lines.extend(d);
+            }
+        }
+        Err(e) => lines.push(format!("  request failed: {e}")),
+    }
+    lines.push(String::new());
+    let ct_host = format!("cloudtrail.{region}.amazonaws.com");
+    let body = "Action=DescribeTrails&Version=2013-11-01";
+    let (auth, headers) = sigv4("POST", &ct_host, "/", "", "cloudtrail", &region, body, &key, &secret, token.as_deref(), &amz_date, &date_stamp);
+    lines.push(format!("CloudTrail ({region})"));
+    match signed_call("POST", &format!("https://{ct_host}/"), &headers, &auth, Some(body)) {
+        Ok(xml) if xml.contains("<Error>") => lines.push(format!("  access denied ({})", tag(&xml, "Code").unwrap_or_else(|| "error".into()))),
+        Ok(xml) => {
+            let trails = cloudtrail_findings(&xml);
+            if trails.is_empty() {
+                lines.push("  HIGH no CloudTrail trail in this region".into());
+            }
+            for (name, multi, home) in trails.iter().take(5) {
+                let body = format!("Action=GetTrailStatus&Version=2013-11-01&Name={}", pe(name));
+                let (auth, headers) = sigv4("POST", &ct_host, "/", "", "cloudtrail", &region, &body, &key, &secret, token.as_deref(), &amz_date, &date_stamp);
+                let logging = match signed_call("POST", &format!("https://{ct_host}/"), &headers, &auth, Some(&body)) {
+                    Ok(x) => tag(&x, "IsLogging").map(|v| v.eq_ignore_ascii_case("true")).unwrap_or(false),
+                    Err(_) => false,
+                };
+                lines.push(format!("  {} {name:<40} multi-region={multi}  home={home}  logging={logging}", if logging { "OK  " } else { "HIGH" }));
+            }
+        }
+        Err(e) => lines.push(format!("  request failed: {e}")),
+    }
+    lines.push(String::new());
+    lines.push("Read-only: STS, S3, IAM password policy/users/MFA/keys, EC2 security groups, RDS, GuardDuty and CloudTrail. Secrets are never printed.".into());
     lines
 }
 
@@ -614,6 +656,28 @@ fn azure_vms(v: &serde_json::Value) -> Vec<String> {
         let state = vm["properties"]["provisioningState"].as_str().unwrap_or("-");
         out.push(format!("  {name:<38} {loc:<14} {size:<20} {os:<8} {state}"));
         if out.len() >= 60 {
+            break;
+        }
+    }
+    out
+}
+
+fn guardduty_detectors(xml: &str) -> Vec<String> {
+    xml_tag_items(xml_section(xml, "detectorIds"), "member")
+        .into_iter()
+        .map(|id| format!("  detector {id}"))
+        .take(20)
+        .collect()
+}
+
+fn cloudtrail_findings(xml: &str) -> Vec<(String, bool, String)> {
+    let mut out = Vec::new();
+    for trail in xml_tag_items(xml_section(xml, "trailList"), "member") {
+        let name = tag(&trail, "Name").unwrap_or_else(|| "-".into());
+        let multi = tag(&trail, "IsMultiRegionTrail").map(|v| v.eq_ignore_ascii_case("true")).unwrap_or(false);
+        let region = tag(&trail, "HomeRegion").unwrap_or_else(|| "-".into());
+        out.push((name, multi, region));
+        if out.len() >= 20 {
             break;
         }
     }
@@ -1225,6 +1289,17 @@ mod tests {
         assert_eq!(tag(&users[0], "UserName").as_deref(), Some("alice"));
         let mfa = r#"<ListMFADevicesResponse><ListMFADevicesResult><MFADevices><member><SerialNumber>arn:aws:iam::1:mfa/alice</SerialNumber></member></MFADevices></ListMFADevicesResult></ListMFADevicesResponse>"#;
         assert_eq!(xml_tag_items(xml_section(mfa, "MFADevices"), "member").len(), 1);
+    }
+
+    #[test]
+    fn guardduty_and_cloudtrail_xml() {
+        let gd = r#"<ListDetectorsResponse><detectorIds><member>abc123</member><member>def456</member></detectorIds></ListDetectorsResponse>"#;
+        assert_eq!(guardduty_detectors(gd).len(), 2);
+        let ct = r#"<DescribeTrailsResponse><trailList><member><Name>org-trail</Name><IsMultiRegionTrail>true</IsMultiRegionTrail><HomeRegion>eu-west-1</HomeRegion></member></trailList></DescribeTrailsResponse>"#;
+        let t = cloudtrail_findings(ct);
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].0, "org-trail");
+        assert!(t[0].1);
     }
 
     #[test]

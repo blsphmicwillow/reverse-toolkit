@@ -49,7 +49,7 @@ env RUSTUP_TOOLCHAIN=stable \
 - Checkpoint commits: `1d7271f` (catalog wave 2), `0ec4d92` (RDS posture), `3afd9ad`
   (registry DACL), `a61230e` (Java loops), `1a9fdbb` (APK v2 signing), `4916f8a` (CSR),
   `17a38d4` (symbolized stack). `git log -1` is authoritative.
-- Test suite: 279 passed, 28 ignored, full suite green. Includes real ext4, synthetic exFAT,
+- Test suite: 280 passed, 28 ignored, full suite green. Includes real ext4, synthetic exFAT,
   NTFS testfs1, DEX Smali/Java bodies, a synthetic registry hive, SigV4, PBKDF2/scrypt, symbolic
   solver and executor vectors.
 - 33 engine families, 148 catalog tools in 15 categories.
@@ -137,7 +137,7 @@ env RUSTUP_TOOLCHAIN=stable \
   project key-material scan with redaction. Live AWS STS GetCallerIdentity and S3 ListBuckets
   use native SigV4, with S3 public-access-block and default-encryption posture, IAM password
   policy, IAM users/MFA posture, active access-key age, EC2 security groups open to the
-  internet and RDS public/unencrypted instances. Azure client-credentials token exchange,
+  internet, RDS public/unencrypted instances, GuardDuty coverage and CloudTrail logging. Azure client-credentials token exchange,
   subscription listing, NSG internet exposure, Key Vault posture, VM, disk, SQL and public IP
   inventory, and storage account settings are live. GCP
   authorized_user ADC uses the refresh-token flow for live project listing, and service_account
@@ -185,8 +185,8 @@ The original list is complete. Continue with these, one per batch:
    per-thread backtraces are done.
 4. Registry: transaction log replay (LOG1/LOG2) and big-data value vectors. Security
    descriptors are done.
-5. Cloud: AWS RDS, Azure SQL/disk/Key Vault/VM/public-IP posture are in. Remaining: broader AWS
-   network/IAM inventory.
+5. Cloud: AWS RDS/GuardDuty/CloudTrail and Azure SQL/disk/Key Vault/VM/public-IP posture are
+   in. Remaining: broader AWS network/IAM inventory.
 6. Sigma: near correlation is in; ordered sequence correlation remains.
 7. Disk: deeper NTFS deleted-file carving and index-slack recovery. Record extraction, ADS
    enumeration and deleted exFAT entries are done.
