@@ -117,10 +117,11 @@ env RUSTUP_TOOLCHAIN=stable \
   with raw/length-prefixed/XOR layouts (`app/src/exploit.rs`).
 - Cloud posture: offline AWS/GCP/Azure/Kubernetes/Docker credential and config audit plus a
   project key-material scan with redaction. Live AWS STS GetCallerIdentity and S3 ListBuckets
-  use native SigV4, with S3 public-access-block posture for up to 20 buckets. Azure
-  client-credentials token exchange and subscription listing are also live. GCP
+  use native SigV4, with S3 public-access-block and default-encryption posture, IAM password
+  policy and EC2 security groups open to the internet. Azure client-credentials token exchange,
+  subscription listing, NSG internet exposure and storage account settings are live. GCP
   authorized_user ADC uses the refresh-token flow for live project listing, and service_account
-  ADC uses a native RS256 JWT (`app/src/cloud.rs`).
+  ADC uses a native RS256 JWT (`app/src/cloud.rs`). API tokens and keys are never printed.
 - Existing utilities: CyberChef pipeline, hash cracker, RSA attacks, exploit kit, port scan, web
   discovery, fingerprint, TLS, JWT, hash ID, base/checksum/UUID/PEM/CIDR/epoch, flights, OSINT
   cameras, threat intel, Arch/Kali terminal.
@@ -150,8 +151,8 @@ push, update this file.
     certificate extraction and timed flow logs.
 12. DONE: service version detection, active probes, passive OS hints and a best-effort TTL probe.
 13. DONE: XOR/base64 encoders, C/Python/PowerShell delivery formats and staged payload assembly.
-14. DONE: offline cloud audit, live AWS SigV4 identity/S3 listing and live Azure subscriptions.
-    Next add broader AWS/Azure posture checks (IAM, network exposure, storage encryption).
+14. DONE: offline cloud audit; live AWS identity, S3 public-access block and encryption, IAM
+    password policy, EC2 exposure; live Azure subscriptions, NSG exposure and storage posture.
 
 ## First pass complete
 

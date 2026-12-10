@@ -123,7 +123,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "Flights nearby (live)", desc: "Live ADS-B aircraft with a radar scope and world map.", group: "OSINT and live data", key: "flights" },
     Builtin { name: "SBOM / dependency audit", desc: "Build a CycloneDX SBOM from Cargo, npm, pip, Go, Maven, NuGet and OS package manifests, with offline advisory hints.", group: "Supply chain", key: "sbom" },
     Builtin { name: "IaC / cloud misconfig", desc: "Scan Dockerfiles, Compose, Kubernetes, Terraform and GitHub Actions for privileged containers, public storage and wildcard IAM.", group: "Supply chain", key: "iac" },
-    Builtin { name: "Cloud posture", desc: "Offline AWS, GCP, Azure, Kubernetes and Docker credential/config audit plus project key-material scan.", group: "Cloud", key: "cloud" },
+    Builtin { name: "Cloud posture", desc: "AWS/GCP/Azure/Kubernetes/Docker audit, live identity, S3 encryption and public-access, IAM policy, EC2/NSG exposure and storage posture.", group: "Cloud", key: "cloud" },
     Builtin { name: "Host audit", desc: "Endpoint checks: root accounts, SSH policy, wildcard listeners, suspicious processes, cron persistence, SUID binaries, kernel hardening and Docker exposure.", group: "Blue team", key: "host" },
     Builtin { name: "Sigma rules", desc: "Load Sigma YAML rules and match them against an EVTX timeline.", group: "Blue team", key: "sigma" },
     Builtin { name: "Disk image / filesystem", desc: "MBR and GPT partition tables, FAT12/16/32 directory listing, long names, deleted entries and a file timeline.", group: "Forensics", key: "disk" },
@@ -3519,9 +3519,9 @@ impl Toolkit {
             .flex_col()
             .gap_2()
             .child(div().flex().flex_wrap().gap_2().child(self.back(cx)).child(button("run-cloud", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_cloud(cx)))).child(button("cloud-live", "Live AWS identity").on_click(cx.listener(|this, _, _, cx| this.start_cloud_live(cx)))).child(button("cloud-azure", "Live Azure subscriptions").on_click(cx.listener(|this, _, _, cx| this.start_cloud_azure(cx)))).child(button("cloud-gcp", "Live GCP projects").on_click(cx.listener(|this, _, _, cx| this.start_cloud_gcp(cx)))))
-            .child(div().text_lg().child("Cloud posture (native, offline)"))
+            .child(div().text_lg().child("Cloud posture (native)"))
             .child(div().text_sm().text_color(rgb(th().muted)).child(
-                "Prowler / ScoutSuite / Trivy style local audit: AWS shared credentials, GCP ADC, Azure profiles, Kubernetes kubeconfigs and Docker auth, file-permission findings and a project scan for exposed key material. Secrets are never printed.",
+                "Prowler / ScoutSuite / Trivy style audit: local credential, kubeconfig and Docker configuration checks plus a project key scan. Live read-only checks cover AWS identity, S3 public-access block and default encryption, IAM password policy, EC2 security groups open to the internet, Azure NSG exposure and storage account settings, and GCP project listing. Secrets are never printed.",
             ))
             .child(heading("Optional project path for a key-material scan - then Enter (empty audits the home profiles)"))
             .child(mono_block(vec![format!("{}|", self.cloud_input)]))
@@ -3530,7 +3530,7 @@ impl Toolkit {
                 let body = o.join("\n");
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("cloud-clip", "Cloud posture", body, cx))).child(mono_block(o))
             })
-            .child(div().text_xs().text_color(rgb(th().dim)).child("Read-only. The live AWS button uses AWS_* env vars or ~/.aws/credentials to call STS GetCallerIdentity and S3 ListBuckets; secrets are never printed."))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Read-only. Live AWS uses AWS_* env vars or ~/.aws/credentials; live Azure uses AZURE_TENANT_ID/AZURE_CLIENT_ID/AZURE_CLIENT_SECRET; GCP uses ADC. API tokens and secret keys are never printed."))
             .into_any_element()
     }
 

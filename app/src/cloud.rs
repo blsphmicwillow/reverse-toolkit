@@ -274,12 +274,51 @@ pub fn live_aws() -> Vec<String> {
                         Err(e) => lines.push(format!("  {:<40} {}", b, if e.contains("404") { "no public access block" } else if e.contains("403") { "access denied" } else { "check failed" })),
                     }
                 }
+                lines.push(String::new());
+                lines.push("S3 default encryption".into());
+                for b in names.iter().take(20) {
+                    let path = format!("/{b}");
+                    let (auth, headers) = sigv4("GET", "s3.amazonaws.com", &path, "encryption=", "s3", "us-east-1", "", &key, &secret, token.as_deref(), &amz_date, &date_stamp);
+                    let url = format!("https://s3.amazonaws.com/{b}?encryption");
+                    match signed_call("GET", &url, &headers, &auth, None) {
+                        Ok(xml) => lines.push(format!("  {:<40} {}", b, s3_encryption_state(&xml))),
+                        Err(e) => lines.push(format!("  {:<40} {}", b, if e.contains("404") { "no default encryption" } else if e.contains("403") { "access denied" } else { "check failed" })),
+                    }
+                }
             }
         }
         Err(e) => lines.push(format!("S3 ListBuckets failed: {e}")),
     }
     lines.push(String::new());
-    lines.push("Read-only: STS GetCallerIdentity and S3 ListBuckets. Secrets are never printed.".into());
+    lines.push("IAM account password policy".into());
+    let body = "Action=GetAccountPasswordPolicy&Version=2010-05-08";
+    let (auth, headers) = sigv4("POST", "iam.amazonaws.com", "/", "", "iam", "us-east-1", body, &key, &secret, token.as_deref(), &amz_date, &date_stamp);
+    match signed_call("POST", "https://iam.amazonaws.com/", &headers, &auth, Some(body)) {
+        Ok(xml) if xml.contains("<Error>") => lines.push(format!("  access denied ({})", tag(&xml, "Code").unwrap_or_else(|| "error".into()))),
+        Ok(xml) => lines.extend(password_policy_lines(&xml)),
+        Err(e) => lines.push(format!("  request failed: {e}")),
+    }
+    lines.push(String::new());
+    let region = std::env::var("AWS_REGION").or_else(|_| std::env::var("AWS_DEFAULT_REGION")).unwrap_or_else(|_| "us-east-1".into());
+    let ec2_host = format!("ec2.{region}.amazonaws.com");
+    let body = "Action=DescribeSecurityGroups&Version=2016-11-15";
+    let (auth, headers) = sigv4("POST", &ec2_host, "/", "", "ec2", &region, body, &key, &secret, token.as_deref(), &amz_date, &date_stamp);
+    lines.push(format!("EC2 security groups open to the internet ({region})"));
+    match signed_call("POST", &format!("https://{ec2_host}/"), &headers, &auth, Some(body)) {
+        Ok(xml) if xml.contains("<Error>") => lines.push(format!("  access denied ({})", tag(&xml, "Code").unwrap_or_else(|| "error".into()))),
+        Ok(xml) => {
+            let groups = parse_security_groups(&xml);
+            if groups.is_empty() {
+                lines.push("  no inbound rule allows 0.0.0.0/0 or ::/0".into());
+            }
+            for e in groups.iter().take(80) {
+                lines.push(sg_comment(e));
+            }
+        }
+        Err(e) => lines.push(format!("  request failed: {e}")),
+    }
+    lines.push(String::new());
+    lines.push("Read-only: STS, S3 listing/encryption/public-access block, IAM password policy and EC2 security groups. Secrets are never printed.".into());
     lines
 }
 
@@ -328,6 +367,14 @@ pub fn live_azure() -> Vec<String> {
                 for s in subs.iter().take(100) {
                     lines.push(format!("  {:<38} {}  {}", s["subscriptionId"].as_str().unwrap_or("-"), s["displayName"].as_str().unwrap_or("-"), s["state"].as_str().unwrap_or("-")));
                 }
+                let ids: Vec<String> = subs.iter().filter_map(|s| s["subscriptionId"].as_str().map(str::to_string)).collect();
+                if !ids.is_empty() {
+                    lines.push(String::new());
+                    lines.push("Posture: NSG exposure and storage account settings (first 5 subscriptions)".into());
+                    for id in ids.iter().take(5) {
+                        azure_subscription_posture(&agent, &token, id, &mut lines);
+                    }
+                }
             } else {
                 lines.push("Subscription response was not JSON.".into());
             }
@@ -337,6 +384,128 @@ pub fn live_azure() -> Vec<String> {
     lines.push(String::new());
     lines.push("Read-only: token exchange and subscription listing. Secrets and tokens are never printed.".into());
     lines
+}
+
+fn azure_port_sensitive(port: &str) -> bool {
+    if port == "*" || port.eq_ignore_ascii_case("any") {
+        return true;
+    }
+    port.split(',').any(|p| {
+        if let Some((a, b)) = p.trim().split_once('-') {
+            let a = a.trim().parse::<u16>().unwrap_or(0);
+            let b = b.trim().parse::<u16>().unwrap_or(65535);
+            [22u16, 139, 445, 1433, 1521, 2375, 2376, 3306, 3389, 5432, 5900, 5985, 5986, 6379, 9200, 11211, 27017].iter().any(|s| a <= *s && b >= *s)
+        } else {
+            matches!(p.trim().parse::<u16>(), Ok(22 | 139 | 445 | 1433 | 1521 | 2375 | 2376 | 3306 | 3389 | 5432 | 5900 | 5985 | 5986 | 6379 | 9200 | 11211 | 27017))
+        }
+    })
+}
+
+fn azure_nsg_findings(v: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for nsg in v["value"].as_array().into_iter().flatten() {
+        let name = nsg["name"].as_str().unwrap_or("-");
+        for rule in nsg["properties"]["securityRules"].as_array().into_iter().flatten() {
+            let p = &rule["properties"];
+            if !p["access"].as_str().unwrap_or("").eq_ignore_ascii_case("Allow") || !p["direction"].as_str().unwrap_or("").eq_ignore_ascii_case("Inbound") {
+                continue;
+            }
+            let proto = p["protocol"].as_str().unwrap_or("*");
+            if !(proto == "*" || proto.eq_ignore_ascii_case("Tcp")) {
+                continue;
+            }
+            let mut world = p["sourceAddressPrefix"].as_str().map(|s| matches!(s, "*" | "0.0.0.0/0" | "::/0" | "Internet" | "any")).unwrap_or(false);
+            if let Some(list) = p["sourceAddressPrefixes"].as_array() {
+                world |= list.iter().filter_map(|x| x.as_str()).any(|s| matches!(s, "*" | "0.0.0.0/0" | "::/0" | "Internet" | "any"));
+            }
+            if !world {
+                continue;
+            }
+            let mut ports: Vec<String> = Vec::new();
+            if let Some(r) = p["destinationPortRange"].as_str() {
+                ports.push(r.to_string());
+            }
+            if let Some(list) = p["destinationPortRanges"].as_array() {
+                ports.extend(list.iter().filter_map(|x| x.as_str()).map(str::to_string));
+            }
+            if ports.is_empty() {
+                ports.push("*".into());
+            }
+            let sensitive = ports.iter().any(|x| azure_port_sensitive(x));
+            out.push(format!(
+                "  {} {}  rule {}  {}/{}  ports {}  source internet",
+                if sensitive { "HIGH" } else { "MED" },
+                name,
+                rule["name"].as_str().unwrap_or("-"),
+                proto,
+                p["direction"].as_str().unwrap_or("-"),
+                ports.join(",")
+            ));
+        }
+    }
+    out
+}
+
+fn azure_storage_findings(v: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for acct in v["value"].as_array().into_iter().flatten() {
+        let name = acct["name"].as_str().unwrap_or("-");
+        let p = &acct["properties"];
+        let https = p["supportsHttpsTrafficOnly"].as_bool().unwrap_or(true);
+        let tls = p["minimumTlsVersion"].as_str().unwrap_or("TLS1_2");
+        let public_blob = p["allowBlobPublicAccess"].as_bool().unwrap_or(false);
+        let shared_key = p["allowSharedKeyAccess"].as_bool().unwrap_or(true);
+        let mut issues = Vec::new();
+        let mut high = false;
+        if public_blob {
+            issues.push("public blob access".to_string());
+            high = true;
+        }
+        if !https {
+            issues.push("HTTP allowed".to_string());
+        }
+        if tls != "TLS1_2" {
+            issues.push(format!("minimum TLS {tls}"));
+        }
+        if shared_key {
+            issues.push("shared key access".to_string());
+        }
+        if !issues.is_empty() {
+            out.push(format!("  {} {}  {}", if high { "HIGH" } else { "MED" }, name, issues.join("; ")));
+        }
+    }
+    out
+}
+
+fn azure_subscription_posture(agent: &crate::net::Client, token: &str, sub: &str, lines: &mut Vec<String>) {
+    let nsg_url = format!("https://management.azure.com/subscriptions/{sub}/providers/Microsoft.Network/networkSecurityGroups?api-version=2023-09-01");
+    match agent.run(|a| a.get(&nsg_url).header("authorization", &format!("Bearer {token}")).call()) {
+        Ok(mut r) => {
+            let text = r.body_mut().with_config().limit(4 << 20).read_to_string().unwrap_or_default();
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                let f = azure_nsg_findings(&v);
+                lines.push(format!("  NSG exposure {sub}: {}", if f.is_empty() { "no inbound internet allow rule".into() } else { format!("{} findings", f.len()) }));
+                lines.extend(f.into_iter().take(40));
+            } else {
+                lines.push(format!("  NSG {sub}: response was not JSON"));
+            }
+        }
+        Err(e) => lines.push(format!("  NSG {sub}: {e}")),
+    }
+    let storage_url = format!("https://management.azure.com/subscriptions/{sub}/providers/Microsoft.Storage/storageAccounts?api-version=2023-01-01");
+    match agent.run(|a| a.get(&storage_url).header("authorization", &format!("Bearer {token}")).call()) {
+        Ok(mut r) => {
+            let text = r.body_mut().with_config().limit(4 << 20).read_to_string().unwrap_or_default();
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                let f = azure_storage_findings(&v);
+                lines.push(format!("  Storage posture {sub}: {}", if f.is_empty() { "no weak account setting".into() } else { format!("{} findings", f.len()) }));
+                lines.extend(f.into_iter().take(40));
+            } else {
+                lines.push(format!("  Storage {sub}: response was not JSON"));
+            }
+        }
+        Err(e) => lines.push(format!("  Storage {sub}: {e}")),
+    }
 }
 
 pub fn live_gcp() -> Vec<String> {
@@ -584,6 +753,148 @@ fn tags(xml: &str, name: &str) -> Vec<String> {
     out
 }
 
+/// Inner content of every top-level `<item>` in an XML section. Nested `<item>` elements
+/// (for example EC2 ipRanges inside ipPermissions) are kept inside their parent.
+fn xml_items(section: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut p = 0usize;
+    while let Some(found) = section[p..].find("<item>") {
+        let start = p + found + 6;
+        let mut depth = 1usize;
+        let mut at = start;
+        let end;
+        loop {
+            let next_open = section[at..].find("<item>").map(|x| at + x);
+            let next_close = section[at..].find("</item>").map(|x| at + x);
+            match (next_open, next_close) {
+                (Some(o), Some(c)) if o < c => {
+                    depth += 1;
+                    at = o + 6;
+                }
+                (_, Some(c)) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = c;
+                        break;
+                    }
+                    at = c + 7;
+                }
+                _ => return out,
+            }
+        }
+        out.push(section[start..end].to_string());
+        p = end + 7;
+        if out.len() > 500 {
+            break;
+        }
+    }
+    out
+}
+
+fn xml_section<'a>(xml: &'a str, name: &str) -> &'a str {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    xml.find(&open).and_then(|i| {
+        let start = i + open.len();
+        xml[start..].find(&close).map(|e| &xml[start..start + e])
+    }).unwrap_or("")
+}
+
+fn s3_encryption_state(xml: &str) -> String {
+    let algos = tags(xml, "SSEAlgorithm");
+    if algos.is_empty() {
+        "no default encryption".into()
+    } else if algos.iter().any(|a| a.eq_ignore_ascii_case("aws:kms")) {
+        "default encryption aws:kms".into()
+    } else {
+        "default encryption AES256".into()
+    }
+}
+
+fn password_policy_lines(xml: &str) -> Vec<String> {
+    let min = tag(xml, "MinimumPasswordLength").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    let max_age = tag(xml, "MaxPasswordAge").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    let reuse = tag(xml, "PasswordReusePrevention").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    let flag = |name: &str| tag(xml, name).map(|v| v.eq_ignore_ascii_case("true")).unwrap_or(false);
+    let mut weak = Vec::new();
+    if min < 12 {
+        weak.push(format!("minimum length {min} (<12)"));
+    }
+    if !flag("RequireSymbols") {
+        weak.push("symbols not required".into());
+    }
+    if !flag("RequireNumbers") {
+        weak.push("numbers not required".into());
+    }
+    if max_age == 0 {
+        weak.push("password never expires".into());
+    }
+    if reuse < 12 {
+        weak.push(format!("reuse prevention {reuse} (<12)"));
+    }
+    let mut out = vec![format!(
+        "  minimum length {min}, max age {}, reuse {}, symbols {}, numbers {}",
+        if max_age == 0 { "never".to_string() } else { format!("{max_age}d") },
+        reuse,
+        if flag("RequireSymbols") { "yes" } else { "no" },
+        if flag("RequireNumbers") { "yes" } else { "no" }
+    )];
+    if weak.is_empty() {
+        out.push("  policy meets the baseline".into());
+    } else {
+        out.push(format!("  WEAK: {}", weak.join("; ")));
+    }
+    out
+}
+
+struct SgExposure {
+    group: String,
+    name: String,
+    proto: String,
+    from: i32,
+    to: i32,
+    cidr: String,
+}
+
+fn parse_security_groups(xml: &str) -> Vec<SgExposure> {
+    let mut out = Vec::new();
+    for g in xml_items(xml_section(xml, "securityGroupInfo")) {
+        let group = tag(&g, "groupId").unwrap_or_else(|| "-".into());
+        let name = tag(&g, "groupName").unwrap_or_else(|| "-".into());
+        for perm in xml_items(xml_section(&g, "ipPermissions")) {
+            let proto = tag(&perm, "ipProtocol").unwrap_or_else(|| "-".into());
+            let from = tag(&perm, "fromPort").and_then(|v| v.parse::<i32>().ok()).unwrap_or(-1);
+            let to = tag(&perm, "toPort").and_then(|v| v.parse::<i32>().ok()).unwrap_or(-1);
+            let mut cidrs = tags(&perm, "cidrIp");
+            cidrs.extend(tags(&perm, "cidrIpv6"));
+            for cidr in cidrs {
+                if cidr == "0.0.0.0/0" || cidr == "::/0" {
+                    out.push(SgExposure { group: group.clone(), name: name.clone(), proto: proto.clone(), from, to, cidr });
+                }
+            }
+        }
+    }
+    out
+}
+
+fn sg_comment(e: &SgExposure) -> String {
+    let all = e.proto == "-1" || (e.from <= 0 && e.to >= 65535);
+    let sensitive = all || [22, 139, 445, 1433, 1521, 2375, 2376, 3306, 3389, 5432, 5900, 5985, 5986, 6379, 9200, 11211, 27017]
+        .iter()
+        .any(|p| e.from <= *p && e.to >= *p);
+    format!(
+        "  {} {}  {}  {}-{}/{}  {}{}",
+        if sensitive { "HIGH" } else { "MED" },
+        e.group,
+        e.name,
+        e.from,
+        e.to,
+        e.proto,
+        e.cidr,
+        if sensitive { "  sensitive port exposed" } else { "" }
+    )
+}
+
 fn utc_stamp(secs: u64) -> (String, String) {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
@@ -618,6 +929,55 @@ mod tests {
         assert!(key_hits("AKIAABCDEFGHIJKLMNOP").iter().any(|s| s.contains("AWS")));
         assert!(key_hits("-----BEGIN PRIVATE KEY-----\nabc").iter().any(|s| s.contains("private key")));
         assert!(key_hits("nothing here").is_empty());
+    }
+
+    #[test]
+    fn security_group_xml() {
+        let xml = r#"<DescribeSecurityGroupsResponse><securityGroupInfo>
+<item><groupId>sg-1</groupId><groupName>web</groupName><ipPermissions>
+<item><ipProtocol>tcp</ipProtocol><fromPort>22</fromPort><toPort>22</toPort><ipRanges><item><cidrIp>0.0.0.0/0</cidrIp></item></ipRanges></item>
+<item><ipProtocol>tcp</ipProtocol><fromPort>443</fromPort><toPort>443</toPort><ipRanges><item><cidrIp>10.0.0.0/8</cidrIp></item></ipRanges></item>
+</ipPermissions></item>
+<item><groupId>sg-2</groupId><groupName>db</groupName><ipPermissions>
+<item><ipProtocol>tcp</ipProtocol><fromPort>3306</fromPort><toPort>3306</toPort><ipRanges><item><cidrIp>0.0.0.0/0</cidrIp></item></ipRanges></item>
+</ipPermissions></item>
+</securityGroupInfo></DescribeSecurityGroupsResponse>"#;
+        let g = parse_security_groups(xml);
+        assert_eq!(g.len(), 2);
+        let c1 = sg_comment(&g[0]);
+        assert!(c1.contains("HIGH") && c1.contains("22") && c1.contains("sensitive"), "{c1}");
+        let c2 = sg_comment(&g[1]);
+        assert!(c2.contains("3306"));
+    }
+
+    #[test]
+    fn encryption_and_password_policy() {
+        assert!(s3_encryption_state("<ServerSideEncryptionConfiguration><Rules><ApplyServerSideEncryptionByDefault><SSEAlgorithm>aws:kms</SSEAlgorithm></ApplyServerSideEncryptionByDefault></Rules></ServerSideEncryptionConfiguration>").contains("aws:kms"));
+        assert_eq!(s3_encryption_state("<x/>"), "no default encryption");
+        let xml = r#"<GetAccountPasswordPolicyResponse><PasswordPolicy><MinimumPasswordLength>8</MinimumPasswordLength><RequireSymbols>false</RequireSymbols><RequireNumbers>true</RequireNumbers><MaxPasswordAge>0</MaxPasswordAge><PasswordReusePrevention>5</PasswordReusePrevention></PasswordPolicy></GetAccountPasswordPolicyResponse>"#;
+        let lines = password_policy_lines(xml);
+        let text = lines.join("\n");
+        assert!(text.contains("WEAK") && text.contains("minimum length 8") && text.contains("never expires"), "{text}");
+    }
+
+    #[test]
+    fn azure_nsg_and_storage() {
+        let nsg = serde_json::json!({"value":[{"name":"nsg1","properties":{"securityRules":[
+            {"name":"rdp","properties":{"access":"Allow","direction":"Inbound","protocol":"Tcp","sourceAddressPrefix":"*","destinationPortRange":"3389"}},
+            {"name":"web","properties":{"access":"Allow","direction":"Inbound","protocol":"Tcp","sourceAddressPrefix":"*","destinationPortRange":"443"}},
+            {"name":"internal","properties":{"access":"Allow","direction":"Inbound","protocol":"Tcp","sourceAddressPrefix":"10.0.0.0/8","destinationPortRange":"*"}}
+        ]}}]});
+        let f = azure_nsg_findings(&nsg);
+        assert_eq!(f.len(), 2);
+        assert!(f[0].contains("HIGH") && f[0].contains("3389"));
+        assert!(f[1].contains("MED"));
+        let st = serde_json::json!({"value":[
+            {"name":"good","properties":{"supportsHttpsTrafficOnly":true,"minimumTlsVersion":"TLS1_2","allowBlobPublicAccess":false,"allowSharedKeyAccess":false}},
+            {"name":"bad","properties":{"supportsHttpsTrafficOnly":false,"minimumTlsVersion":"TLS1_0","allowBlobPublicAccess":true,"allowSharedKeyAccess":true}}
+        ]});
+        let f = azure_storage_findings(&st);
+        assert_eq!(f.len(), 1);
+        assert!(f[0].contains("HIGH") && f[0].contains("public blob"));
     }
 
     #[test]
