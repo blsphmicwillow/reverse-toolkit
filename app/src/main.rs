@@ -47,6 +47,7 @@ mod portscan;
 mod reverse;
 mod secrets;
 mod settings;
+mod smali;
 mod supply;
 mod terminal;
 mod theme;
@@ -414,6 +415,7 @@ struct Toolkit {
     func_sel: usize,
     dotnet_type: usize,
     dotnet_method: usize,
+    dex_smali_sel: usize,
     evtx_sel: usize,
     ex_input: String,
     pending: Option<Tab>, // engine tab to open after the file picker returns
@@ -607,6 +609,7 @@ impl Toolkit {
             func_sel: 0,
             dotnet_type: 0,
             dotnet_method: 0,
+            dex_smali_sel: 0,
             evtx_sel: 0,
             ex_input: String::new(),
             pending: None,
@@ -853,6 +856,7 @@ impl Toolkit {
         self.func_sel = 0;
         self.dotnet_type = 0;
         self.dotnet_method = 0;
+        self.dex_smali_sel = 0;
         self.evtx_sel = 0;
         self.go(View::Analysis(None, tab), cx);
         self._job = Some(cx.spawn(async move |this, cx| {
@@ -1920,14 +1924,52 @@ impl Toolkit {
         if let Some(dex) = &b.dex {
             return match dex {
                 Err(e) => mono_block(vec![e.clone()]).into_any_element(),
-                Ok(info) => div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(heading(format!("Android DEX - {} classes", info.classes.len())))
-                    .child(mono_block(dex::describe(info, MAX_ROWS)))
-                    .child(div().text_xs().text_color(rgb(th().dim)).child("Header, type table and class list. Method bodies are not decompiled; use the Functions tab for native code."))
-                    .into_any_element(),
+                Ok(info) => {
+                    let sel = self.dex_smali_sel.min(info.smali.len().saturating_sub(1));
+                    let mut methods = div().id("dex-methods").max_h(px(260.)).overflow_y_scroll().flex().flex_col().p_2().rounded_md().bg(rgb(th().panel)).text_xs().font_family(MONO);
+                    if info.smali.is_empty() {
+                        methods = methods.child("(no method code decoded; the DEX may be stripped or use an unsupported instruction)");
+                    }
+                    for (i, m) in info.smali.iter().take(500).enumerate() {
+                        methods = methods.child(
+                            div()
+                                .id(SharedString::from(format!("dex-m-{i}")))
+                                .px_1()
+                                .min_h(px(14.))
+                                .cursor_pointer()
+                                .when(i == sel, |d| d.bg(rgb(th().surface)).text_color(rgb(th().text_hi)))
+                                .hover(|d| d.bg(rgb(th().hover)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.dex_smali_sel = i;
+                                    cx.notify();
+                                }))
+                                .child(format!("[{i:>4}] {}->{}", m.class.replace('/', "."), m.name)),
+                        );
+                    }
+                    let smali = info.smali.get(sel).map(|m| m.lines.clone()).unwrap_or_else(|| vec!["Select a method to see Smali.".into()]);
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(heading(format!("Android DEX - {} classes, {} methods with code", info.classes.len(), info.smali.len())))
+                        .child(mono_block(dex::describe(info, MAX_ROWS)))
+                        .child(heading(format!("Methods ({}) - click to disassemble", info.smali.len())))
+                        .child(methods)
+                        .when_some(info.smali.get(sel), |d, m| {
+                            let body = m.lines.join("\n");
+                            d.child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(heading(format!("Smali: {}->{}", m.class.replace('/', "."), m.name)))
+                                    .child(self.clippy_btn("dex-smali-clip", "Smali method", body, cx)),
+                            )
+                            .child(mono_block(m.lines.clone()))
+                        })
+                        .child(div().text_xs().text_color(rgb(th().dim)).child("DEX method code is decoded to Smali by the native Rust parser and Dalvik decoder. No Java runtime, no code executed."))
+                        .into_any_element()
+                }
             };
         }
         if let Some(office) = &b.office {

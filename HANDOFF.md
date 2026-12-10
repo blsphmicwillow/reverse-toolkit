@@ -1,0 +1,134 @@
+# Reverse Toolkit handoff
+
+Read this first after a context reset. It is the permanent state of the port, the live dev loop,
+and the next queue. Update it after every batch.
+
+## Repo and build
+
+- Repo: `/home/willow/reverse-toolkit`, branch `main`, crate in `app/`.
+- Push: `git push origin main`; the release workflow runs on `v*` tags.
+- Build: `cd app && cargo build`.
+- Test: `cargo test -- --skip analyzes_own_binary` (the skipped test takes over two minutes).
+- This machine's rustup proxy is broken (`cargo` reports an unknown proxy name). Use the direct
+  toolchain:
+
+```sh
+cd /home/willow/reverse-toolkit/app
+env RUSTUP_TOOLCHAIN=stable \
+  RUSTC=/home/willow/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc \
+  RUSTDOC=/home/willow/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustdoc \
+  /home/willow/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo build
+```
+
+## Live dev loop (important, user preference)
+
+- Keep the app open. The user watches it tiled on the left half; OpenCode stays on the right.
+- Target geometry: `952x1042` at `8,68` on the left monitor. After every new build, swap the
+  window in place and preserve/tile that geometry. Do not leave the user with a closed or blank
+  window.
+- Use `scripts/dev-reload.sh` for the build and swap. It keeps the old window visible until the
+  new one has painted.
+- Reload after every finished batch, not at the end of the session.
+- The user runs the debug build. Release is available but was intentionally cancelled; do not
+  switch to release unless asked.
+
+## UI contract
+
+- Sidebar order: Clippy (image), Terminal (`>_` left, large), CATALOG heading, search bar,
+  catalog titles. System items at the bottom.
+- Search: magnifier on the left plus the word `Search`; no long hint. Typing filters both
+  built-ins and catalog rows.
+- No outlines/glow on Clippy or Terminal buttons.
+- Sidebar splitter resizes 190 to 380 px; repaint capped at 60 Hz and 2 px.
+- Catalog first: built-in engines are listed inside the catalog, grouped by function, followed
+  by the catalog categories. No separate flat ENGINES list.
+- App is a native GPUI app; no web view.
+
+## Current state
+
+- Last known commits: `693f982` (engines and UI), `ac1a135` (username and subdomain recon),
+  plus the DEX/Smali batch after that.
+- Test suite: 174 passed, 0 failed before the DEX/Smali batch; targeted DEX/Smali sample passed.
+- 25 built-in engines, 148 catalog tools in 15 categories.
+
+### Native engines already present
+
+- Static binary analysis: ELF, PE, Mach-O, archives, strings, functions, call graph, x86/x64
+  disassembly, micro-emulator, packer/checksec/capa, carve/entropy, YARA, secrets, indicators, pcap
+  (DNS/HTTP/TLS SNI), archive/APK/OLE triage, UEFI.
+- `.NET`: CLI metadata, types, methods, fields, IL with resolved tokens (`app/src/dotnet.rs`).
+- EVTX: events, timeline, high-signal detections (`app/src/evtx.rs`).
+- Supply chain: SBOM/CycloneDX from 13 manifest families plus offline advisories; IaC scanner for
+  Dockerfile, Compose, Kubernetes, Terraform, GitHub Actions (`app/src/supply.rs`).
+- Host audit: accounts, SSH, listeners, processes, cron, SUID, kernel hardening, Docker
+  (`app/src/hostaudit.rs`).
+- SDR: cu8/cs8/cs16/cf32/WAV IQ, FFT, carriers, occupied bandwidth, spectrum, waterfall,
+  modulation hints (`app/src/sdr.rs`).
+- RFID: EM4100, Wiegand 26/34, Mifare UID (`app/src/rfid.rs`).
+- Recon: DoH records, HTTP banner, crt.sh subdomains, username enumeration
+  (`app/src/recon.rs`).
+- Android DEX: header/classes plus method code decoded to Smali with the native Rust `dex` and
+  `dalvik` crates (`app/src/dex.rs`, `app/src/smali.rs`).
+- Existing utilities: CyberChef pipeline, hash cracker, RSA attacks, exploit kit, port scan, web
+  discovery, fingerprint, TLS, JWT, hash ID, base/checksum/UUID/PEM/CIDR/epoch, flights, OSINT
+  cameras, threat intel, Arch/Kali terminal.
+
+## Next queue (original list)
+
+Do these one at a time. Each one is a batch: implement, test, reload preserving geometry, commit,
+push, update this file.
+
+1. APK: extract `classes.dex` from the archive and feed it to the Smali engine; show per-APK
+   methods in the Archive tab. Also decode resources/manifest further (Apktool side).
+2. Disk images: MBR/GPT partition tables, FAT12/16/32 and ext2/3/4 read-only listing, deleted
+   entries, timeline (Sleuth Kit/Autopsy/Plaso).
+3. Memory images: process and module scan from raw dumps (`MZ`/ELF, pool tags, strings), a
+   Volatility/MemProcFS read-side view.
+4. Live process/debugger: `/proc` maps, threads, modules, ptrace attach, breakpoints, register and
+   memory reads (Frida/x64dbg side).
+5. Fuzzing: mutation corpus runner that spawns a target, detects crashes/timeouts, deduplicates
+   and stores minimized cases (AFL++/Honggfuzz/Boofuzz side).
+6. iOS/macOS: XML and binary plist, iOS backup `Manifest.db`/`Info.plist`, suspicious config
+   profiles (MVT/libimobiledevice side).
+7. Web scanning: active low-impact checks (security headers, cookies, CORS, methods, exposed
+   files, TLS), Nuclei-style templates (ZAP/Nuclei side).
+8. Sigma: rule parser and event matcher over the EVTX timeline.
+9. Crypto primitives: AES-GCM, ChaCha20-Poly1305, X25519, Ed25519, hashing/encodings
+   (OpenSSL/libsodium job).
+10. Symbolic execution: a small bitvector solver and taint path over the emulator (angr/Z3/KLEE/
+    Triton side). Hard; keep the existing emulator as the base.
+11. pcap depth: TCP stream reassembly, HTTP bodies, TLS certificates, ICMP/ARP/DHCP, IDS rules
+    (Wireshark/Zeek/Suricata side).
+12. Nmap service detection: version probes and OS hints on top of the port scanner.
+13. Metasploit payload encoders and staged payloads on top of the exploit kit.
+14. Cloud APIs: Prowler/ScoutSuite style checks when credentials are provided; keep offline IaC
+    as the default.
+
+## After the original list
+
+- Ingest `https://www.blackarch.org/tools.html` and
+  `https://www.kali.org/tools/all-tools/` into a separate catalog wave.
+- Map every tool to a native engine family; add engines for families that do not exist.
+- The catalog will have thousands of rows, so switch the catalog list to virtualized rendering
+  before ingesting. Keep search and category counts.
+- Do not claim a tool is covered unless its engine does the work.
+
+## House rules
+
+- No AI indication: no `Co-Authored-By`, no "Generated with", no em/en dashes in code or commits.
+- No secrets: `git grep -nE 'gsk_|cfut_|457cae27'` must be clean.
+- Commit logical chunks and push `main`. Pushing runs with the sandbox disabled.
+- Tests before commit. The slow `analyzes_own_binary` test may be skipped with
+  `--skip analyzes_own_binary`.
+- Generated demo screenshots/videos live under `/tmp/opencode/reverse-toolkit-demo`; never commit
+  them.
+
+## Known issues
+
+- Debug builds are much slower than release; the splitter is throttled but still debug-speed.
+- KWin clamps the window minimum to 1000 px when moved; `xdotool key super+Left` restores the
+  952x1042 left tile.
+- `spectacle -a` can capture the previously active browser if focus changes; verify the active
+  window before sharing a capture.
+- The nested `reverse-toolkit/` directory in the repo root is an old untracked clone; leave it
+  alone and do not commit it.

@@ -19,6 +19,7 @@ pub struct DexInfo {
     pub fields: usize,
     pub methods: usize,
     pub classes: Vec<DexClass>,
+    pub smali: Vec<crate::smali::SmaliMethod>,
     pub notes: Vec<String>,
 }
 
@@ -161,6 +162,13 @@ pub fn parse(data: &[u8], limit: usize) -> Result<DexInfo, String> {
     if classes.iter().any(|c| c.methods == 0) {
         notes.push("Classes with 0 methods have no class_data (calls are in the code item)".into());
     }
+    let smali = match crate::smali::methods(data, limit.min(2000)) {
+        Ok(m) => m,
+        Err(e) => {
+            notes.push(format!("Smali decode unavailable: {e}"));
+            Vec::new()
+        }
+    };
     Ok(DexInfo {
         version,
         file_size: h(0x20)? as usize,
@@ -170,6 +178,7 @@ pub fn parse(data: &[u8], limit: usize) -> Result<DexInfo, String> {
         fields,
         methods,
         classes,
+        smali,
         notes,
     })
 }
