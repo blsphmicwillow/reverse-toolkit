@@ -371,7 +371,22 @@ pub fn live_aws() -> Vec<String> {
         Err(e) => lines.push(format!("  request failed: {e}")),
     }
     lines.push(String::new());
-    lines.push("Read-only: STS, S3 listing/encryption/public-access block, IAM password policy and EC2 security groups. Secrets are never printed.".into());
+    let body = "Action=DescribeDBInstances&Version=2014-10-31";
+    let (auth, headers) = sigv4("POST", &format!("rds.{region}.amazonaws.com"), "/", "", "rds", &region, body, &key, &secret, token.as_deref(), &amz_date, &date_stamp);
+    lines.push(format!("RDS instances: public or unencrypted ({region})"));
+    match signed_call("POST", &format!("https://rds.{region}.amazonaws.com/"), &headers, &auth, Some(body)) {
+        Ok(xml) if xml.contains("<Error>") => lines.push(format!("  access denied ({})", tag(&xml, "Code").unwrap_or_else(|| "error".into()))),
+        Ok(xml) => {
+            let f = rds_findings(&xml);
+            if f.is_empty() {
+                lines.push("  no public or unencrypted RDS instance reported".into());
+            }
+            lines.extend(f);
+        }
+        Err(e) => lines.push(format!("  request failed: {e}")),
+    }
+    lines.push(String::new());
+    lines.push("Read-only: STS, S3 listing/encryption/public-access block, IAM password policy/users/MFA, EC2 security groups and RDS instances. Secrets are never printed.".into());
     lines
 }
 
@@ -599,6 +614,23 @@ fn azure_vms(v: &serde_json::Value) -> Vec<String> {
         let state = vm["properties"]["provisioningState"].as_str().unwrap_or("-");
         out.push(format!("  {name:<38} {loc:<14} {size:<20} {os:<8} {state}"));
         if out.len() >= 60 {
+            break;
+        }
+    }
+    out
+}
+
+fn rds_findings(xml: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for db in xml_tag_items(xml_section(xml, "DBInstances"), "DBInstance") {
+        let id = tag(&db, "DBInstanceIdentifier").unwrap_or_else(|| "-".into());
+        let public = tag(&db, "PubliclyAccessible").map(|v| v.eq_ignore_ascii_case("true")).unwrap_or(false);
+        let encrypted = tag(&db, "StorageEncrypted").map(|v| v.eq_ignore_ascii_case("true")).unwrap_or(false);
+        let engine = tag(&db, "Engine").unwrap_or_else(|| "-".into());
+        if public || !encrypted {
+            out.push(format!("  {} {id:<40} engine {engine}  public={public}  encrypted={encrypted}", if public { "HIGH" } else { "MED " }));
+        }
+        if out.len() >= 40 {
             break;
         }
     }
@@ -1193,6 +1225,17 @@ mod tests {
         assert_eq!(tag(&users[0], "UserName").as_deref(), Some("alice"));
         let mfa = r#"<ListMFADevicesResponse><ListMFADevicesResult><MFADevices><member><SerialNumber>arn:aws:iam::1:mfa/alice</SerialNumber></member></MFADevices></ListMFADevicesResult></ListMFADevicesResponse>"#;
         assert_eq!(xml_tag_items(xml_section(mfa, "MFADevices"), "member").len(), 1);
+    }
+
+    #[test]
+    fn rds_posture_xml() {
+        let xml = r#"<DescribeDBInstancesResponse><DescribeDBInstancesResult><DBInstances>
+<DBInstance><DBInstanceIdentifier>db1</DBInstanceIdentifier><Engine>mysql</Engine><PubliclyAccessible>true</PubliclyAccessible><StorageEncrypted>false</StorageEncrypted></DBInstance>
+<DBInstance><DBInstanceIdentifier>db2</DBInstanceIdentifier><Engine>postgres</Engine><PubliclyAccessible>false</PubliclyAccessible><StorageEncrypted>true</StorageEncrypted></DBInstance>
+</DBInstances></DescribeDBInstancesResult></DescribeDBInstancesResponse>"#;
+        let f = rds_findings(xml);
+        assert_eq!(f.len(), 1);
+        assert!(f[0].contains("HIGH") && f[0].contains("db1"), "{f:?}");
     }
 
     #[test]

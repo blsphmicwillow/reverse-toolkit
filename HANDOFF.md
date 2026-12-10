@@ -137,8 +137,8 @@ env RUSTUP_TOOLCHAIN=stable \
 - Cloud posture: offline AWS/GCP/Azure/Kubernetes/Docker credential and config audit plus a
   project key-material scan with redaction. Live AWS STS GetCallerIdentity and S3 ListBuckets
   use native SigV4, with S3 public-access-block and default-encryption posture, IAM password
-  policy, IAM users/MFA posture, active access-key age and EC2 security groups open to the
-  internet. Azure client-credentials token exchange,
+  policy, IAM users/MFA posture, active access-key age, EC2 security groups open to the
+  internet and RDS public/unencrypted instances. Azure client-credentials token exchange,
   subscription listing, NSG internet exposure, Key Vault posture, VM, disk, SQL and public IP
   inventory, and storage account settings are live. GCP
   authorized_user ADC uses the refresh-token flow for live project listing, and service_account
@@ -185,7 +185,8 @@ The original list is complete. Continue with these, one per batch:
 3. Process: PDB/PE symbol resolution for Windows dumps. ELF symbols, DWARF file:line and
    per-thread backtraces are in place.
 4. Registry: transaction log replay (LOG1/LOG2), big-data value vectors, security descriptors.
-5. Cloud: Azure SQL/disk posture is in. Remaining: broader AWS network/IAM inventory.
+5. Cloud: AWS RDS and Azure SQL/disk posture are in. Remaining: broader AWS network/IAM
+   inventory.
 6. Sigma: near correlation is in; ordered sequence correlation remains.
 7. Disk: deeper NTFS deleted-file carving and index-slack recovery. Record extraction and ADS
    enumeration are in.
