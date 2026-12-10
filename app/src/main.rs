@@ -116,7 +116,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "Web content discovery", desc: "Probe common paths and rank responses by status and size.", group: "Network", key: "web" },
     Builtin { name: "Web fingerprint / WAF", desc: "Headers, cookies, framework, server and WAF signatures.", group: "Network", key: "fp" },
     Builtin { name: "TLS / certificate scan", desc: "Handshake, certificate chain, ciphers and protocol details.", group: "Network", key: "tls" },
-    Builtin { name: "Web security checks", desc: "Headers, cookie flags, CORS, allowed methods and sensitive paths with soft-404 avoidance.", group: "Network", key: "webcheck" },
+    Builtin { name: "Web security checks", desc: "Headers, cookie/token hygiene, CORS, methods, sensitive paths and Nuclei-style YAML templates.", group: "Network", key: "webcheck" },
     Builtin { name: "Recon (live)", desc: "DNS-over-HTTPS A/AAAA/MX/NS/TXT, reverse DNS, subdomains and HTTP banner.", group: "Network", key: "recon" },
     Builtin { name: "Username search", desc: "Sherlock / Maigret style username enumeration across 30 public sites, with blocked-vs-absent reporting.", group: "OSINT and live data", key: "username" },
     Builtin { name: "Threat intel (live)", desc: "CVE and IP reputation from keyless public feeds.", group: "Network", key: "ti" },
@@ -2616,7 +2616,7 @@ impl Toolkit {
                         .gap_2()
                         .child(heading(format!("Android DEX - {} classes, {} methods with code", info.classes.len(), info.smali.len())))
                         .child(mono_block(dex::describe(info, MAX_ROWS)))
-                        .child(heading("Java skeleton (signatures, JADX-style)"))
+                        .child(heading("Java body view (linear expressions, JADX-style)"))
                         .child(mono_block(crate::smali::java_source(&info.smali, 60)))
                         .child(heading(format!("Methods ({}) - click to disassemble", info.smali.len())))
                         .child(methods)
@@ -3420,11 +3420,11 @@ impl Toolkit {
             .child(div().text_lg().child("Web security checks (native)"))
             .child(div().text_sm().text_color(rgb(th().warn)).child("For authorized targets only. Low-impact GET/OPTIONS checks, no exploitation."))
             .child(div().text_sm().text_color(rgb(th().muted)).child(
-                "ZAP / Nuclei style safe checks: HSTS, CSP, clickjacking, nosniff, referrer and permissions policy, cookie flags, CORS reflection or wildcard, advertised methods, and a sensitive-path probe with soft-404 avoidance.",
+                "ZAP / Nuclei style safe checks: HSTS and TLS token hygiene, CSP, clickjacking, nosniff, referrer and permissions policy, cookie flags and prefixes, CORS reflection or wildcard, advertised methods, sensitive paths with soft-404 avoidance, and GET-only Nuclei-style YAML templates with status/word/regex/size matchers.",
             ))
-            .child(heading("URL or host - type or Ctrl+V, then Enter"))
+            .child(heading("URL or host, optionally | templates path - type or Ctrl+V, then Enter"))
             .child(mono_block(vec![format!("{}|", self.wc_input)]))
-            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: https://example.com   example.com   http://127.0.0.1:8080"))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: https://example.com   example.com   http://127.0.0.1:8080   https://example.com | ./nuclei-templates"))
             .when_some(self.wc_out.clone(), |d, o| {
                 let body = o.join("\n");
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("wc-clip", "Web security checks", body, cx))).child(mono_block(o))

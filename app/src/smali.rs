@@ -174,8 +174,8 @@ impl<S: AsRef<[u8]>> PrettyPrint for Printer<'_, S> {
     }
 }
 
-/// A JADX-style class/signature skeleton from the DEX metadata. Method bodies are represented by
-/// their Smali line count; this is not a full Java decompiler.
+/// A JADX-style class/signature view from the DEX metadata with a linear Java expression body
+/// for common opcodes. Control flow is rendered as labels and gotos, not structured blocks.
 pub fn java_source(methods: &[SmaliMethod], max_classes: usize) -> Vec<String> {
     let mut by_class: std::collections::BTreeMap<String, Vec<&SmaliMethod>> = std::collections::BTreeMap::new();
     for m in methods {
@@ -196,11 +196,17 @@ pub fn java_source(methods: &[SmaliMethod], max_classes: usize) -> Vec<String> {
             let (ret, params) = proto_java(&m.proto);
             let access = access_java(m.access);
             if m.name == "<clinit>" {
-                out.push(format!("    static {{ /* {} Smali lines */ }}", m.lines.len()));
+                out.push("    static {".into());
+                out.extend(java_body(m).into_iter().map(|l| format!("        {l}")));
+                out.push("    }".into());
             } else if m.name == "<init>" {
-                out.push(format!("    {access}{simple}({}) {{ /* {} Smali lines */ }}", params.join(", "), m.lines.len()));
+                out.push(format!("    {access}{simple}({}) {{", params.join(", ")));
+                out.extend(java_body(m).into_iter().map(|l| format!("        {l}")));
+                out.push("    }".into());
             } else {
-                out.push(format!("    {access}{ret} {}({}) {{ /* {} Smali lines */ }}", m.name, params.join(", "), m.lines.len()));
+                out.push(format!("    {access}{ret} {}({}) {{", m.name, params.join(", ")));
+                out.extend(java_body(m).into_iter().map(|l| format!("        {l}")));
+                out.push("    }".into());
             }
         }
         out.push("}".into());
@@ -209,8 +215,273 @@ pub fn java_source(methods: &[SmaliMethod], max_classes: usize) -> Vec<String> {
     if out.is_empty() {
         out.push("(no methods to render)".into());
     }
-    out.push("// Signatures only: bodies are Smali. Fields, annotations and nested classes are not expanded yet.".into());
+    out.push("// Linear expression view: common opcodes are lifted to Java-style statements, branches keep labels, and unsupported opcodes stay as comments. Not a structured JADX decompiler.".into());
     out
+}
+
+fn java_body(m: &SmaliMethod) -> Vec<String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut out = Vec::new();
+    let mut regs: BTreeMap<String, String> = BTreeMap::new();
+    let mut pending: Option<String> = None;
+    let mut first_init = m.name == "<init>";
+    let mut targets: BTreeSet<usize> = BTreeSet::new();
+    for line in &m.lines {
+        let Some((pc_s, text)) = line.split_once(':') else { continue };
+        let Ok(pc) = usize::from_str_radix(pc_s.trim(), 16) else { continue };
+        let text = text.trim();
+        if text.starts_with('#') || text.is_empty() {
+            continue;
+        }
+        let (op, rest) = text.split_once(' ').unwrap_or((text, ""));
+        for (kind, target) in [("if-", true), ("goto", true)] {
+            if kind == "if-" && op.starts_with(kind) {
+                if let Some(off) = rest.rsplit(',').next().and_then(|x| x.trim().trim_start_matches('+').parse::<i32>().ok()) {
+                    targets.insert((pc as i32 + off) as usize);
+                }
+            } else if op == "goto" && target {
+                if let Some(off) = rest.trim().trim_start_matches('+').parse::<i32>().ok() {
+                    targets.insert((pc as i32 + off) as usize);
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        // The target pass above only fills the label set.
+    }
+    let label = |pc: usize| format!("label_{pc:04x}");
+    for line in &m.lines {
+        let Some((pc_s, text)) = line.split_once(':') else { continue };
+        let Ok(pc) = usize::from_str_radix(pc_s.trim(), 16) else { continue };
+        let text = text.trim();
+        if text.starts_with('#') || text.is_empty() {
+            continue;
+        }
+        if targets.contains(&pc) {
+            out.push(format!("{}:", label(pc)));
+        }
+        let (op, rest) = text.split_once(' ').unwrap_or((text, ""));
+        let reg = |r: &str| regs.get(r.trim()).cloned().unwrap_or_else(|| r.trim().to_string());
+        let receiver = |r: &str| {
+            let e = reg(r);
+            if e.chars().all(|c| c.is_ascii_alphanumeric() || "_$.<>".contains(c)) { e } else { r.trim().to_string() }
+        };
+        let mut statement = String::new();
+        match op {
+            "const/4" | "const/16" | "const" | "const/high16" | "const-wide/16" | "const-wide/32" | "const-wide" | "const-wide/high16" => {
+                if let Some((dst, val)) = rest.split_once(',') {
+                    let dst = dst.trim();
+                    let v = val.trim();
+                    regs.insert(dst.to_string(), v.to_string());
+                    statement = format!("{dst} = {v};");
+                }
+            }
+            "const-string" | "const-string/jumbo" => {
+                if let Some((dst, val)) = rest.split_once(',') {
+                    let dst = dst.trim();
+                    let v = val.trim();
+                    regs.insert(dst.to_string(), v.to_string());
+                    statement = format!("{dst} = {v};");
+                }
+            }
+            "move" | "move/from16" | "move/16" | "move-object" | "move-object/from16" | "move-object/16" | "move-wide" | "move-wide/from16" | "move-wide/16" => {
+                if let Some((dst, src)) = rest.split_once(',') {
+                    let dst = dst.trim();
+                    let e = reg(src);
+                    regs.insert(dst.to_string(), e.clone());
+                    statement = format!("{dst} = {e};");
+                }
+            }
+            "move-result" | "move-result-wide" | "move-result-object" => {
+                if let Some(dst) = rest.split(',').next() {
+                    let dst = dst.trim();
+                    let e = pending.take().unwrap_or_else(|| format!("result_of_{}", op.replace('-', "_")));
+                    regs.insert(dst.to_string(), e.clone());
+                    statement = format!("{dst} = {e};");
+                }
+            }
+            "new-instance" => {
+                if let Some((dst, ty)) = rest.split_once(',') {
+                    let dst = dst.trim();
+                    let e = format!("new {}()", desc_java(ty.trim()));
+                    regs.insert(dst.to_string(), e.clone());
+                    statement = format!("{dst} = {e};");
+                }
+            }
+            "new-array" => {
+                if let Some((dst, tail)) = rest.split_once(',') {
+                    if let Some((size, ty)) = tail.split_once(',') {
+                        let dst = dst.trim();
+                        let tj = desc_java(ty.trim());
+                        let base = tj.strip_suffix("[]").unwrap_or(&tj);
+                        let e = format!("new {base}[{}]", reg(size));
+                        regs.insert(dst.to_string(), e.clone());
+                        statement = format!("{dst} = {e};");
+                    }
+                }
+            }
+            "iget" | "iget-wide" | "iget-object" | "iget-boolean" | "iget-byte" | "iget-char" | "iget-short" => {
+                if let Some((dst, tail)) = rest.split_once(',') {
+                    if let Some((obj, field)) = tail.split_once(',') {
+                        let dst = dst.trim();
+                        let e = format!("{}.{}", receiver(obj), field_name(field));
+                        regs.insert(dst.to_string(), e.clone());
+                        statement = format!("{dst} = {e};");
+                    }
+                }
+            }
+            "iput" | "iput-wide" | "iput-object" | "iput-boolean" | "iput-byte" | "iput-char" | "iput-short" => {
+                if let Some((src, tail)) = rest.split_once(',') {
+                    if let Some((obj, field)) = tail.split_once(',') {
+                        statement = format!("{}.{} = {};", receiver(obj), field_name(field), reg(src));
+                    }
+                }
+            }
+            "sget" | "sget-wide" | "sget-object" | "sget-boolean" | "sget-byte" | "sget-char" | "sget-short" => {
+                if let Some((dst, field)) = rest.split_once(',') {
+                    let dst = dst.trim();
+                    let e = static_field(field);
+                    regs.insert(dst.to_string(), e.clone());
+                    statement = format!("{dst} = {e};");
+                }
+            }
+            "sput" | "sput-wide" | "sput-object" | "sput-boolean" | "sput-byte" | "sput-char" | "sput-short" => {
+                if let Some((src, field)) = rest.split_once(',') {
+                    statement = format!("{} = {};", static_field(field), reg(src));
+                }
+            }
+            "invoke-virtual" | "invoke-super" | "invoke-direct" | "invoke-static" | "invoke-interface"
+            | "invoke-virtual/range" | "invoke-super/range" | "invoke-direct/range" | "invoke-static/range" | "invoke-interface/range" => {
+                if let Some((args, target)) = rest.split_once("},") {
+                    let args: Vec<String> = args.trim_start_matches('{').split(',').map(|a| reg(a)).filter(|a| !a.is_empty()).collect();
+                    let (cls, name, ret) = method_parts(target.trim());
+                    let call = match op {
+                        "invoke-static" | "invoke-static/range" => format!("{}.{}({})", cls, name, args.join(", ")),
+                        "invoke-super" | "invoke-super/range" => format!("super.{}({})", name, args.iter().skip(1).cloned().collect::<Vec<_>>().join(", ")),
+                        _ if name == "<init>" && first_init => {
+                            first_init = false;
+                            format!("super({})", args.iter().skip(1).cloned().collect::<Vec<_>>().join(", "))
+                        }
+                        _ if name == "<init>" => format!("new {}({})", cls, args.join(", ")),
+                        _ if args.is_empty() => format!("{}.{}()", cls, name),
+                        _ => format!("{}.{}({})", args[0], name, args.iter().skip(1).cloned().collect::<Vec<_>>().join(", ")),
+                    };
+                    if ret != "V" {
+                        pending = Some(call.clone());
+                    }
+                    statement = format!("{call};");
+                }
+            }
+            "add-int" | "sub-int" | "mul-int" | "div-int" | "rem-int" | "and-int" | "or-int" | "xor-int" | "shl-int" | "shr-int" | "ushr-int"
+            | "add-long" | "sub-long" | "mul-long" | "and-long" | "or-long" | "xor-long" | "add-int/lit8" | "add-int/lit16" | "sub-int/lit8" | "rsub-int" => {
+                if let Some((dst, tail)) = rest.split_once(',') {
+                    if let Some((a, b)) = tail.split_once(',') {
+                        let sym = if op.contains("add") { "+" } else if op.contains("sub") { "-" } else if op.contains("mul") { "*" } else if op.contains("div") { "/" } else if op.contains("rem") { "%" } else if op.contains("and") { "&" } else if op.contains("or") { "|" } else if op.contains("xor") { "^" } else if op.contains("shl") { "<<" } else if op.contains("ushr") { ">>>" } else if op.contains("shr") { ">>" } else { "+" };
+                        let dst = dst.trim();
+                        let e = format!("{} {sym} {}", reg(a), reg(b));
+                        regs.insert(dst.to_string(), e.clone());
+                        statement = format!("{dst} = {e};");
+                    }
+                }
+            }
+            "if-eq" | "if-ne" | "if-lt" | "if-ge" | "if-gt" | "if-le" | "if-eqz" | "if-nez" | "if-ltz" | "if-gez" | "if-gtz" | "if-lez" => {
+                if let Some((a, tail)) = rest.split_once(',') {
+                    let sym = match op.trim_end_matches('z') {
+                        "if-eq" => "==", "if-ne" => "!=", "if-lt" => "<", "if-ge" => ">=", "if-gt" => ">", "if-le" => "<=", _ => "==",
+                    };
+                    if op.ends_with('z') {
+                        if let Ok(off) = tail.trim().parse::<i32>() {
+                            statement = format!("if ({} {sym} 0) goto {};", reg(a), label((pc as i32 + off) as usize));
+                        }
+                    } else {
+                        let tail = tail.trim();
+                        let pieces = tail.rsplit_once(' ').or_else(|| tail.rsplit_once(','));
+                        if let Some((b, off)) = pieces {
+                            if let Ok(off) = off.trim().trim_start_matches('+').parse::<i32>() {
+                                let b = b.trim().trim_end_matches(',');
+                                statement = format!("if ({} {sym} {}) goto {};", reg(a), reg(b), label((pc as i32 + off) as usize));
+                            }
+                        }
+                    }
+                }
+            }
+            "goto" => {
+                if let Ok(off) = rest.trim().trim_start_matches('+').parse::<i32>() {
+                    statement = format!("goto {};", label((pc as i32 + off) as usize));
+                }
+            }
+            "return-void" => statement = "return;".into(),
+            "return" | "return-wide" | "return-object" => {
+                statement = format!("return {};", rest.split(',').next().map(|r| reg(r)).unwrap_or_default());
+            }
+            "check-cast" => {
+                if let Some((r, ty)) = rest.split_once(',') {
+                    statement = format!("{} = ({}) {};", r.trim(), desc_java(ty.trim()), r.trim());
+                }
+            }
+            "instance-of" => {
+                if let Some((dst, tail)) = rest.split_once(',') {
+                    if let Some((src, ty)) = tail.split_once(',') {
+                        statement = format!("{} = {} instanceof {};", dst.trim(), reg(src), desc_java(ty.trim()));
+                    }
+                }
+            }
+            "array-length" => {
+                if let Some((dst, src)) = rest.split_once(',') {
+                    statement = format!("{} = {}.length;", dst.trim(), reg(src));
+                }
+            }
+            "aget" | "aget-wide" | "aget-object" | "aget-boolean" | "aget-byte" | "aget-char" | "aget-short" => {
+                if let Some((dst, tail)) = rest.split_once(',') {
+                    if let Some((arr, idx)) = tail.split_once(',') {
+                        statement = format!("{} = {}[{}];", dst.trim(), receiver(arr), reg(idx));
+                    }
+                }
+            }
+            "aput" | "aput-wide" | "aput-object" | "aput-boolean" | "aput-byte" | "aput-char" | "aput-short" => {
+                if let Some((src, tail)) = rest.split_once(',') {
+                    if let Some((arr, idx)) = tail.split_once(',') {
+                        statement = format!("{}[{}] = {};", receiver(arr), reg(idx), reg(src));
+                    }
+                }
+            }
+            "throw" => statement = format!("throw {};", reg(rest)),
+            "monitor-enter" | "monitor-exit" => statement = format!("// {op} {}", reg(rest)),
+            _ => {}
+        }
+        if statement.is_empty() {
+            statement = format!("// {text}");
+        }
+        out.push(statement);
+        if out.len() >= 90 {
+            out.push("// ... body truncated".into());
+            break;
+        }
+    }
+    if out.is_empty() {
+        out.push("// no decodable body".into());
+    }
+    out
+}
+
+fn field_name(field: &str) -> String {
+    field.split("->").nth(1).and_then(|x| x.split(':').next()).unwrap_or(field.trim()).to_string()
+}
+
+fn static_field(field: &str) -> String {
+    let field = field.trim();
+    match field.split_once("->") {
+        Some((cls, rest)) => format!("{}.{}", class_to_java(cls), rest.split(':').next().unwrap_or(rest)),
+        None => field.to_string(),
+    }
+}
+
+fn method_parts(target: &str) -> (String, String, String) {
+    let target = target.trim();
+    let (cls, rest) = target.split_once("->").unwrap_or(("", target));
+    let name = rest.split('(').next().unwrap_or(rest).to_string();
+    let ret = rest.rsplit(')').next().unwrap_or("V").to_string();
+    (class_to_java(cls), name, ret)
 }
 
 fn class_to_java(desc: &str) -> String {
@@ -251,6 +522,12 @@ fn split_descriptors(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut i = 0usize;
     while i < b.len() {
+        while i < b.len() && (b[i] == b' ' || b[i] == b'\t' || b[i] == b',') {
+            i += 1;
+        }
+        if i >= b.len() {
+            break;
+        }
         let start = i;
         while i < b.len() && b[i] == b'[' {
             i += 1;
@@ -295,6 +572,37 @@ mod tests {
         let out = java_source(&[m], 5).join("\n");
         assert!(out.contains("package com.example;"));
         assert!(out.contains("public void run(int p0, String p1)"));
+        let (ret, params) = proto_java("(Landroid/content/Context;, Landroid/util/AttributeSet;)V");
+        assert_eq!(ret, "void");
+        assert_eq!(params.len(), 2, "{params:?}");
+    }
+
+    #[test]
+    fn java_body_lifts_common_ops() {
+        let m = SmaliMethod {
+            class: "Lcom/example/Main;".into(),
+            name: "check".into(),
+            proto: "()Z".into(),
+            access: 0x1,
+            registers: 3,
+            ins: 1,
+            outs: 0,
+            code_size: 8,
+            lines: vec![
+                "0000: const/4 v0, 0x1".into(),
+                "0001: new-array v0, v0, [I".into(),
+                "0003: const v1, 0x2a".into(),
+                "0006: aput v1, v0, v1".into(),
+                "0008: if-eqz v0, +4".into(),
+                "000a: return v0".into(),
+                "000c: return-void".into(),
+            ],
+        };
+        let body = java_body(&m).join("\n");
+        assert!(body.contains("new int[0x1]"), "{body}");
+        assert!(body.contains("v0[0x2a] = 0x2a;"), "{body}");
+        assert!(body.contains("goto label_000c;"), "{body}");
+        assert!(body.contains("return;"), "{body}");
     }
 
     #[test]
@@ -321,6 +629,10 @@ mod sample_tests {
             for line in m.lines.iter().take(12) {
                 println!("  {line}");
             }
+        }
+        println!("\nJAVA");
+        for line in super::java_source(&methods, 2) {
+            println!("{line}");
         }
     }
 }

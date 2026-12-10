@@ -71,8 +71,9 @@ env RUSTUP_TOOLCHAIN=stable \
 - Recon: DoH records, HTTP banner, crt.sh subdomains, username enumeration
   (`app/src/recon.rs`).
 - Android DEX: header/classes plus method code decoded to Smali with the native Rust `dex` and
-  `dalvik` crates (`app/src/dex.rs`, `app/src/smali.rs`). A JADX-style class/signature
-  skeleton is rendered from method metadata for `.dex` and APK entries; bodies remain Smali.
+  `dalvik` crates (`app/src/dex.rs`, `app/src/smali.rs`). A linear Java expression body lifts
+  common opcodes (constants, moves, fields, calls, arithmetic, branches by label, arrays,
+  returns) for `.dex` and APK entries; control flow is not yet structured into blocks.
 - APK: `classes.dex` is extracted from the archive and shown as Smali in the Archive tab
   (`app/src/archive.rs`).
 - Disk images: MBR and GPT partition tables, FAT12/16/32 listing with long names and deleted
@@ -177,8 +178,9 @@ while doing the BlackArch/Kali wave.
 - The Kali name map now covers 267 of 358 packages; the remaining rows are mostly desktop
   applications, language runtimes, meta packages and libraries that correctly stay references.
 - Next in this wave: keep replacing reference rows as engine families expand.
-- DEX hardening: full Java expression/body decompilation is still Smali-only; the skeleton covers
-  types, methods and signatures.
+- DEX hardening: the Java view now lifts common opcodes to linear statements and labels, but it
+  does not yet structure branches/loops into Java blocks or lift every opcode. Smali remains the
+  authoritative listing.
 - Never commit the raw downloaded HTML; the two generated catalog files are the source of truth.
 
 ## House rules
