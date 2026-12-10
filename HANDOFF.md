@@ -104,7 +104,8 @@ env RUSTUP_TOOLCHAIN=stable \
 - Payload encoders: XOR, base64, C/Python/PowerShell delivery formats on the exploit kit
   (`app/src/exploit.rs`).
 - Cloud posture: offline AWS/GCP/Azure/Kubernetes/Docker credential and config audit plus a
-  project key-material scan with redaction (`app/src/cloud.rs`).
+  project key-material scan with redaction. Live AWS STS GetCallerIdentity and S3 ListBuckets
+  use native SigV4 (`app/src/cloud.rs`).
 - Existing utilities: CyberChef pipeline, hash cracker, RSA attacks, exploit kit, port scan, web
   discovery, fingerprint, TLS, JWT, hash ID, base/checksum/UUID/PEM/CIDR/epoch, flights, OSINT
   cameras, threat intel, Arch/Kali terminal.
@@ -136,8 +137,8 @@ push, update this file.
 12. DONE: service version detection and active probes. Next add OS/TTL hints.
 13. DONE: XOR/base64 encoders and C/Python/PowerShell delivery formats. Next add staged
     payload assembly.
-14. DONE (offline first pass): cloud credential/config audit. Next add credential-gated live
-    AWS/GCP/Azure posture checks.
+14. DONE: offline cloud audit and live AWS SigV4 identity/S3 listing. Next add live GCP and
+    Azure checks and AWS public-access-block posture.
 
 ## First pass complete
 

@@ -2,8 +2,11 @@
 //! credentials, Azure profiles, Kubernetes kubeconfigs and Docker auth, plus a project scan for
 //! exposed key material. The offline part of Prowler / ScoutSuite / Trivy; secrets are redacted.
 
+use hmac::{Hmac, Mac};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn scan(project: Option<&Path>) -> Vec<String> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
@@ -218,6 +221,186 @@ fn key_hits(text: &str) -> Vec<String> {
     out
 }
 
+pub fn live_aws() -> Vec<String> {
+    let Some((key, secret, token)) = aws_credentials() else {
+        return vec![
+            "No AWS credentials found.".into(),
+            "Set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or create ~/.aws/credentials.".into(),
+        ];
+    };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let (amz_date, date_stamp) = utc_stamp(now);
+    let body = "Action=GetCallerIdentity&Version=2011-06-15";
+    let (auth, headers) = sigv4("POST", "sts.amazonaws.com", "/", "", "sts", "us-east-1", body, &key, &secret, token.as_deref(), &amz_date, &date_stamp);
+    let mut lines = vec!["AWS live identity (SigV4, no SDK)".to_string()];
+    match signed_call("POST", "https://sts.amazonaws.com/", &headers, &auth, Some(body)) {
+        Ok(xml) => {
+            lines.push(format!("Account      {}", tag(&xml, "Account").unwrap_or_else(|| "-".into())));
+            lines.push(format!("Arn          {}", tag(&xml, "Arn").unwrap_or_else(|| "-".into())));
+            lines.push(format!("UserId       {}", tag(&xml, "UserId").unwrap_or_else(|| "-".into())));
+        }
+        Err(e) => {
+            lines.push(format!("STS failed: {e}"));
+            return lines;
+        }
+    }
+    let (auth, headers) = sigv4("GET", "s3.amazonaws.com", "/", "", "s3", "us-east-1", "", &key, &secret, token.as_deref(), &amz_date, &date_stamp);
+    match signed_call("GET", "https://s3.amazonaws.com/", &headers, &auth, None) {
+        Ok(xml) => {
+            let names = tags(&xml, "Name");
+            lines.push(format!("S3 buckets   {}", names.len()));
+            for n in names.iter().take(100) {
+                lines.push(format!("  {n}"));
+            }
+        }
+        Err(e) => lines.push(format!("S3 ListBuckets failed: {e}")),
+    }
+    lines.push(String::new());
+    lines.push("Read-only: STS GetCallerIdentity and S3 ListBuckets. Secrets are never printed.".into());
+    lines
+}
+
+fn aws_credentials() -> Option<(String, String, Option<String>)> {
+    if let (Ok(k), Ok(s)) = (std::env::var("AWS_ACCESS_KEY_ID"), std::env::var("AWS_SECRET_ACCESS_KEY")) {
+        if !k.is_empty() && !s.is_empty() {
+            return Some((k, s, std::env::var("AWS_SESSION_TOKEN").ok().filter(|t| !t.is_empty())));
+        }
+    }
+    let profile = std::env::var("AWS_PROFILE").unwrap_or_else(|_| "default".into());
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let text = fs::read_to_string(home.join(".aws/credentials")).ok()?;
+    let mut current = String::new();
+    let (mut key, mut secret, mut token) = (None, None, None);
+    for line in text.lines() {
+        let l = line.trim();
+        if l.starts_with('[') {
+            current = l.trim_matches(['[', ']']).trim().to_string();
+        } else if current == profile {
+            if let Some((k, v)) = l.split_once('=') {
+                match k.trim() {
+                    "aws_access_key_id" => key = Some(v.trim().to_string()),
+                    "aws_secret_access_key" => secret = Some(v.trim().to_string()),
+                    "aws_session_token" => token = Some(v.trim().to_string()),
+                    _ => {}
+                }
+            }
+        }
+    }
+    Some((key?, secret?, token))
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(data);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hmac(key: &[u8], data: &[u8]) -> Vec<u8> {
+    type H = Hmac<Sha256>;
+    let mut m = <H as Mac>::new_from_slice(key).expect("hmac key");
+    m.update(data);
+    m.finalize().into_bytes().to_vec()
+}
+
+fn signing_key(secret: &str, date: &str, region: &str, service: &str) -> Vec<u8> {
+    let k_date = hmac(format!("AWS4{secret}").as_bytes(), date.as_bytes());
+    let k_region = hmac(&k_date, region.as_bytes());
+    let k_service = hmac(&k_region, service.as_bytes());
+    hmac(&k_service, b"aws4_request")
+}
+
+fn sigv4(method: &str, host: &str, path: &str, query: &str, service: &str, region: &str, body: &str, key: &str, secret: &str, token: Option<&str>, amz_date: &str, date: &str) -> (String, Vec<(String, String)>) {
+    let payload_hash = sha256_hex(body.as_bytes());
+    let mut headers = vec![
+        ("host".to_string(), host.to_string()),
+        ("x-amz-date".to_string(), amz_date.to_string()),
+    ];
+    if service == "s3" {
+        headers.push(("x-amz-content-sha256".to_string(), payload_hash.clone()));
+    }
+    if let Some(t) = token {
+        headers.push(("x-amz-security-token".to_string(), t.to_string()));
+    }
+    if method == "POST" {
+        headers.push(("content-type".to_string(), "application/x-www-form-urlencoded; charset=utf-8".to_string()));
+    }
+    headers.sort_by(|a, b| a.0.cmp(&b.0));
+    let canonical_headers: String = headers.iter().map(|(k, v)| format!("{k}:{v}\n")).collect();
+    let signed_headers: String = headers.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(";");
+    let canonical = format!("{method}\n{path}\n{query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}");
+    let scope = format!("{date}/{region}/{service}/aws4_request");
+    let string_to_sign = format!("AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}", sha256_hex(canonical.as_bytes()));
+    let signature: String = hmac(&signing_key(secret, date, region, service), string_to_sign.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let auth = format!("AWS4-HMAC-SHA256 Credential={key}/{scope}, SignedHeaders={signed_headers}, Signature={signature}");
+    (auth, headers)
+}
+
+fn signed_call(method: &str, url: &str, headers: &[(String, String)], auth: &str, body: Option<&str>) -> Result<String, String> {
+    let client = crate::net::Client::new(Some(Duration::from_secs(15)));
+    let mut resp = if method == "POST" {
+        client.run(|a| {
+            let mut r = a.post(url);
+            for (k, v) in headers {
+                r = r.header(k, v);
+            }
+            r.header("authorization", auth).send(body.unwrap_or(""))
+        })
+    } else {
+        client.run(|a| {
+            let mut r = a.get(url);
+            for (k, v) in headers {
+                r = r.header(k, v);
+            }
+            r.header("authorization", auth).call()
+        })
+    }
+    .map_err(|e| e.to_string())?;
+    resp.body_mut().with_config().limit(4 << 20).read_to_string().map_err(|e| e.to_string())
+}
+
+fn tag(xml: &str, name: &str) -> Option<String> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let s = xml.find(&open)? + open.len();
+    let e = xml[s..].find(&close)? + s;
+    Some(xml[s..e].to_string())
+}
+
+fn tags(xml: &str, name: &str) -> Vec<String> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let mut out = Vec::new();
+    let mut p = 0;
+    while let Some(s) = xml[p..].find(&open) {
+        let s = p + s + open.len();
+        let Some(e) = xml[s..].find(&close) else { break };
+        out.push(xml[s..s + e].to_string());
+        p = s + e + close.len();
+        if out.len() > 500 {
+            break;
+        }
+    }
+    out
+}
+
+fn utc_stamp(secs: u64) -> (String, String) {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    let date = format!("{y:04}{m:02}{d:02}");
+    let amz = format!("{date}T{:02}{:02}{:02}Z", rem / 3600, (rem % 3600) / 60, rem % 60);
+    (amz, date)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,6 +417,19 @@ mod tests {
         assert!(key_hits("AKIAABCDEFGHIJKLMNOP").iter().any(|s| s.contains("AWS")));
         assert!(key_hits("-----BEGIN PRIVATE KEY-----\nabc").iter().any(|s| s.contains("private key")));
         assert!(key_hits("nothing here").is_empty());
+    }
+
+    #[test]
+    fn sigv4_signing_key_vector() {
+        // AWS SigV4 documentation example (2015-08-30, us-east-1, iam).
+        let k = signing_key("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "20150830", "us-east-1", "iam");
+        let hex: String = k.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, "c4afb1cc5771d871763a393e44b703571b55cc28424d1a5e86da6ed3c154a4b9");
+    }
+
+    #[test]
+    fn utc_stamp_shape() {
+        assert_eq!(utc_stamp(0), ("19700101T000000Z".into(), "19700101".into()));
     }
 
     #[test]
