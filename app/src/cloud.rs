@@ -605,6 +605,37 @@ fn azure_vms(v: &serde_json::Value) -> Vec<String> {
     out
 }
 
+fn azure_sql_findings(v: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for srv in v["value"].as_array().into_iter().flatten() {
+        let name = srv["name"].as_str().unwrap_or("-");
+        let p = &srv["properties"];
+        let public = p["publicNetworkAccess"].as_str().unwrap_or("Enabled");
+        let tls = p["minimalTlsVersion"].as_str().unwrap_or("-");
+        let state = p["state"].as_str().unwrap_or("-");
+        if public.eq_ignore_ascii_case("Enabled") || tls != "1.2" {
+            let high = tls != "1.2";
+            out.push(format!("  {} {}  public={public}  TLS={tls}  {state}", if high { "HIGH" } else { "MED " }, name));
+        }
+    }
+    out
+}
+
+fn azure_disk_findings(v: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for disk in v["value"].as_array().into_iter().flatten() {
+        let name = disk["name"].as_str().unwrap_or("-");
+        let p = &disk["properties"];
+        let policy = p["networkAccessPolicy"].as_str().unwrap_or("AllowAll");
+        let public = p["publicNetworkAccess"].as_str().unwrap_or("Disabled");
+        let enc = p["encryption"]["type"].as_str().unwrap_or("-");
+        if !policy.eq_ignore_ascii_case("DenyAll") || public.eq_ignore_ascii_case("Enabled") {
+            out.push(format!("  HIGH {name}  networkAccess={policy}  public={public}  encryption={enc}"));
+        }
+    }
+    out
+}
+
 fn azure_subscription_posture(agent: &crate::net::Client, token: &str, sub: &str, lines: &mut Vec<String>) {
     let nsg_url = format!("https://management.azure.com/subscriptions/{sub}/providers/Microsoft.Network/networkSecurityGroups?api-version=2023-09-01");
     match agent.run(|a| a.get(&nsg_url).header("authorization", &format!("Bearer {token}")).call()) {
@@ -669,6 +700,30 @@ fn azure_subscription_posture(agent: &crate::net::Client, token: &str, sub: &str
             }
         }
         Err(e) => lines.push(format!("  Virtual machines {sub}: {e}")),
+    }
+    let sql_url = format!("https://management.azure.com/subscriptions/{sub}/providers/Microsoft.Sql/servers?api-version=2023-08-01-preview");
+    match agent.run(|a| a.get(&sql_url).header("authorization", &format!("Bearer {token}")).call()) {
+        Ok(mut r) => {
+            let text = r.body_mut().with_config().limit(4 << 20).read_to_string().unwrap_or_default();
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                let f = azure_sql_findings(&v);
+                lines.push(format!("  SQL servers {sub}: {}", f.len()));
+                lines.extend(f.into_iter().take(20));
+            }
+        }
+        Err(e) => lines.push(format!("  SQL servers {sub}: {e}")),
+    }
+    let disk_url = format!("https://management.azure.com/subscriptions/{sub}/providers/Microsoft.Compute/disks?api-version=2024-07-01");
+    match agent.run(|a| a.get(&disk_url).header("authorization", &format!("Bearer {token}")).call()) {
+        Ok(mut r) => {
+            let text = r.body_mut().with_config().limit(4 << 20).read_to_string().unwrap_or_default();
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                let f = azure_disk_findings(&v);
+                lines.push(format!("  Disks {sub}: {}", f.len()));
+                lines.extend(f.into_iter().take(20));
+            }
+        }
+        Err(e) => lines.push(format!("  Disks {sub}: {e}")),
     }
 }
 
@@ -1168,6 +1223,18 @@ mod tests {
         let f = azure_storage_findings(&st);
         assert_eq!(f.len(), 1);
         assert!(f[0].contains("HIGH") && f[0].contains("public blob"));
+    }
+
+    #[test]
+    fn azure_sql_and_disk_posture() {
+        let sql = serde_json::json!({"value":[{"name":"sql1","properties":{"publicNetworkAccess":"Enabled","minimalTlsVersion":"1.0","state":"Ready"}}]});
+        let f = azure_sql_findings(&sql);
+        assert_eq!(f.len(), 1);
+        assert!(f[0].contains("HIGH") && f[0].contains("TLS=1.0"), "{f:?}");
+        let disks = serde_json::json!({"value":[{"name":"d1","properties":{"networkAccessPolicy":"AllowAll","publicNetworkAccess":"Enabled","encryption":{"type":"EncryptionAtRestWithPlatformKey"}}}]});
+        let f = azure_disk_findings(&disks);
+        assert_eq!(f.len(), 1);
+        assert!(f[0].contains("d1") && f[0].contains("AllowAll"), "{f:?}");
     }
 
     #[test]
