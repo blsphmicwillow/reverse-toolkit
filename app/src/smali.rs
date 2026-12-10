@@ -541,7 +541,7 @@ fn structure_forward_ifs(lines: Vec<String>) -> Vec<String> {
             if let Some(l2_end) = (j + 1..lines.len()).find(|&x| at(&lines[x], &format!("{l2}:"))) {
                 let then_body = &lines[i + 1..k];
                 let else_body = &lines[j + 1..l2_end];
-                let target_refs = lines.iter().filter(|l| l.contains(&format!("goto {target};"))).count();
+                let target_refs = lines.iter().enumerate().filter(|(idx, l)| *idx != i && l.contains(&format!("goto {target};"))).count();
                 if target_refs == 0 && clean(then_body) && clean(else_body) {
                     out.push(format!("if ({cond}) {{"));
                     out.extend(else_body.iter().map(|l| format!("  {l}")));
