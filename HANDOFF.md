@@ -94,7 +94,8 @@ env RUSTUP_TOOLCHAIN=stable \
   indicators (`app/src/plistscan.rs`).
 - Web security checks: headers, cookies, CORS, methods and sensitive paths with soft-404
   avoidance (`app/src/webcheck.rs`).
-- Sigma: YAML rule loader, field modifiers, boolean conditions and EVTX matching
+- Sigma: YAML rule loader, field modifiers (including CIDR), boolean conditions, logsource
+  service/category filters, and count/sum/avg/min/max aggregations over timeframes
   (`app/src/sigma.rs`).
 - Crypto primitives: AES-256-GCM, ChaCha20-Poly1305, HMAC-SHA256, X25519, Ed25519 and secure
   random (`app/src/cryptoprim.rs`).
@@ -134,8 +135,7 @@ push, update this file.
 6. DONE: plist rendering and Manifest.db inventory. Next add encrypted-backup metadata and
    more MVT indicators.
 7. DONE: low-impact web checks. Next add Nuclei-style template loading and TLS token checks.
-8. DONE: Sigma rule parser and EVTX matcher. Next add aggregations/timeframes and logsource
-   filtering.
+8. DONE: Sigma rule parser, EVTX matcher, logsource filters and aggregation/timeframe windows.
 9. DONE: AES-GCM, ChaCha20-Poly1305, HMAC, X25519 and Ed25519. Next add key derivation
    (PBKDF2/scrypt/Argon2) and certificate signing helpers.
 10. DONE: SAT-backed bit-vector constraint solver. Next lift the micro-emulator into a bounded
