@@ -46,9 +46,9 @@ env RUSTUP_TOOLCHAIN=stable \
 
 ## Current state
 
-- Checkpoint commits: `0ec4d92` (RDS posture), `3afd9ad` (registry DACL), `a61230e` (Java
-  loops), `6df1c53` (Azure SQL/disks), `1a9fdbb` (APK v2 signing), `4916f8a` (CSR), `17a38d4`
-  (symbolized stack). `git log -1` is authoritative.
+- Checkpoint commits: `1d7271f` (catalog wave 2), `0ec4d92` (RDS posture), `3afd9ad`
+  (registry DACL), `a61230e` (Java loops), `1a9fdbb` (APK v2 signing), `4916f8a` (CSR),
+  `17a38d4` (symbolized stack). `git log -1` is authoritative.
 - Test suite: 279 passed, 28 ignored, full suite green. Includes real ext4, synthetic exFAT,
   NTFS testfs1, DEX Smali/Java bodies, a synthetic registry hive, SigV4, PBKDF2/scrypt, symbolic
   solver and executor vectors.
@@ -177,18 +177,19 @@ push, update this file.
 
 The original list is complete. Continue with these, one per batch:
 
-1. Java control flow: for loops and compound conditionals from the DEX CFG. Simple forward
-   ifs, if/else, while and do-while blocks are structured; the rest still uses labels.
-2. APK: ECDSA P-256 SHA-256 is verified and v3/v3.1 blocks are parsed. ECDSA SHA-512 and DSA
-   verification remain.
+1. Java control flow: for loops and compound conditionals from the DEX CFG. Forward ifs,
+   if/else, while and do-while blocks are structured; the rest still uses labels.
+2. APK: v2/v3/v3.1 parsing and ECDSA P-256 SHA-256 verification are done. ECDSA SHA-512 and
+   DSA verification remain.
 3. Process: PDB/PE symbol resolution for Windows dumps. ELF symbols, DWARF file:line and
-   per-thread backtraces are in place.
-4. Registry: transaction log replay (LOG1/LOG2), big-data value vectors, security descriptors.
-5. Cloud: AWS RDS and Azure SQL/disk posture are in. Remaining: broader AWS network/IAM
-   inventory.
+   per-thread backtraces are done.
+4. Registry: transaction log replay (LOG1/LOG2) and big-data value vectors. Security
+   descriptors are done.
+5. Cloud: AWS RDS, Azure SQL/disk/Key Vault/VM/public-IP posture are in. Remaining: broader AWS
+   network/IAM inventory.
 6. Sigma: near correlation is in; ordered sequence correlation remains.
-7. Disk: deeper NTFS deleted-file carving and index-slack recovery. Record extraction and ADS
-   enumeration are in.
+7. Disk: deeper NTFS deleted-file carving and index-slack recovery. Record extraction, ADS
+   enumeration and deleted exFAT entries are done.
 8. Memory: Volatility-style kernel profiles for a full process/token walk.
 
 ## First pass complete
