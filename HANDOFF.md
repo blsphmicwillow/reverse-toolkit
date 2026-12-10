@@ -46,11 +46,10 @@ env RUSTUP_TOOLCHAIN=stable \
 
 ## Current state
 
-- Checkpoint commits: `17a38d4` (symbolized stack), `4623753` (registry deleted cells),
-  `1a9fdbb` (APK v2 signing), `4916f8a` (CSR), `e746830` (host audit), `2caab41` (memory
-  symbols), `13d8d29` (symbolic executor), `06c3c4d` (disk recovery). `git log -1` is
-  authoritative.
-- Test suite: 261 passed, 27 ignored, full suite green. Includes real ext4, synthetic exFAT,
+- Checkpoint commits: `0ec4d92` (RDS posture), `3afd9ad` (registry DACL), `a61230e` (Java
+  loops), `6df1c53` (Azure SQL/disks), `1a9fdbb` (APK v2 signing), `4916f8a` (CSR), `17a38d4`
+  (symbolized stack). `git log -1` is authoritative.
+- Test suite: 279 passed, 28 ignored, full suite green. Includes real ext4, synthetic exFAT,
   NTFS testfs1, DEX Smali/Java bodies, a synthetic registry hive, SigV4, PBKDF2/scrypt, symbolic
   solver and executor vectors.
 - 33 engine families, 148 catalog tools in 15 categories.
