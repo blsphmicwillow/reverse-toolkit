@@ -110,8 +110,8 @@ env RUSTUP_TOOLCHAIN=stable \
   soft-404 avoidance, and GET-only Nuclei-style YAML templates with status/word/regex/size
   matchers (`app/src/webcheck.rs`).
 - Sigma: YAML rule loader, field modifiers (including CIDR), boolean conditions, logsource
-  service/category filters, and count/sum/avg/min/max aggregations over timeframes
-  (`app/src/sigma.rs`).
+  service/category filters, count/sum/avg/min/max aggregations and near correlation over
+  timeframes (`app/src/sigma.rs`).
 - Crypto primitives: AES-256-GCM, ChaCha20-Poly1305, HMAC-SHA256, PBKDF2 (SHA-1/256/512),
   scrypt, Argon2id, RSA key generation and PKCS#1 v1.5 sign/verify, PKCS#10 CSR generation
   (hand-built DER, OpenSSL-verified), X25519, Ed25519 and secure random
@@ -180,7 +180,7 @@ The original list is complete. Continue with these, one per batch:
    and ELF symbols are in place.
 4. Registry: transaction log replay (LOG1/LOG2), big-data value vectors, security descriptors.
 5. Cloud: AWS IAM users/MFA and access-key age; Azure inventory beyond NSG and storage.
-6. Sigma: near/sequence correlation across events; per-rule timeframe output.
+6. Sigma: sequence (`| near`) correlation is in; ordered sequence correlation remains.
 7. Disk: NTFS deleted-file carving, ADS enumeration command, exFAT deleted entries.
 8. Memory: Volatility-style kernel profiles for a full process/token walk.
 

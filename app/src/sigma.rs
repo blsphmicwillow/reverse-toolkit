@@ -15,6 +15,7 @@ pub struct Rule {
     pub logsource: String,
     pub aggregation: Option<Aggregation>,
     pub timeframe: u64,
+    pub near: Option<(Box<Expr>, Box<Expr>)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -120,12 +121,20 @@ pub fn scan(spec: &str) -> Vec<String> {
     let mut by_rule: BTreeMap<String, usize> = BTreeMap::new();
     let mut matches = Vec::new();
     let mut aggregations = Vec::new();
+    let mut near_hits = Vec::new();
     for rule in &rules {
         let hit: Vec<&crate::evtx::Event> = log.events.iter().filter(|e| rule.matches(e)).collect();
         if !hit.is_empty() {
             *by_rule.entry(rule.title.clone()).or_default() += hit.len();
         }
-        if rule.aggregation.is_some() {
+        if let Some((left, right)) = &rule.near {
+            for (ta, tb) in rule.near_pairs(&log.events, left, right) {
+                if near_hits.len() < 200 {
+                    near_hits.push(format!("{:<8} {:<36} {}  <->  {}", rule.level, rule.title.chars().take(36).collect::<String>(), ta, tb));
+                }
+                *by_rule.entry(rule.title.clone()).or_default() += 1;
+            }
+        } else if rule.aggregation.is_some() {
             for h in rule.aggregate(&hit) {
                 if aggregations.len() < 200 {
                     let agg = rule.aggregation.as_ref().unwrap();
@@ -171,6 +180,11 @@ pub fn scan(spec: &str) -> Vec<String> {
         lines.push(String::new());
         lines.push(format!("Aggregations ({})", aggregations.len()));
         lines.extend(aggregations);
+    }
+    if !near_hits.is_empty() {
+        lines.push(String::new());
+        lines.push(format!("Correlations: near ({})", near_hits.len()));
+        lines.extend(near_hits);
     }
     lines.push(String::new());
     lines.push(format!("Matches ({})", matches.len()));
@@ -281,7 +295,28 @@ fn parse_aggregation(spec: &str) -> Option<Aggregation> {
 
 impl Rule {
     pub fn matches(&self, e: &crate::evtx::Event) -> bool {
-        self.logsource_matches(e) && eval(&self.condition, self, e)
+        self.near.is_none() && self.logsource_matches(e) && eval(&self.condition, self, e)
+    }
+
+    fn near_pairs(&self, events: &[crate::evtx::Event], left: &Expr, right: &Expr) -> Vec<(String, String)> {
+        let window = if self.timeframe > 0 { self.timeframe } else { 300 };
+        let lhs: Vec<&crate::evtx::Event> = events.iter().filter(|e| self.logsource_matches(e) && eval(left, self, e)).collect();
+        let rhs: Vec<&crate::evtx::Event> = events.iter().filter(|e| self.logsource_matches(e) && eval(right, self, e)).collect();
+        let mut out = Vec::new();
+        for a in lhs.iter().take(300) {
+            let Some(ta) = time_secs(&a.time) else { continue };
+            for b in rhs.iter().take(300) {
+                let Some(tb) = time_secs(&b.time) else { continue };
+                if (ta - tb).unsigned_abs() <= window {
+                    out.push((a.time.clone(), b.time.clone()));
+                    if out.len() >= 100 {
+                        return out;
+                    }
+                    break;
+                }
+            }
+        }
+        out
     }
 
     fn logsource_matches(&self, e: &crate::evtx::Event) -> bool {
@@ -585,6 +620,11 @@ impl Rule {
             }
             selections.insert(name.to_string(), val.clone());
         }
+        let near = condition.split_once(" near ").and_then(|(a, b)| {
+            let l = parse_condition(a, &selections)?;
+            let r = parse_condition(b, &selections)?;
+            Some((Box::new(l), Box::new(r)))
+        });
         let logsource = v
             .get("logsource")
             .and_then(|l| l.as_mapping())
@@ -596,8 +636,8 @@ impl Rule {
                     .join(" ")
             })
             .unwrap_or_default();
-        let expr = parse_condition(&condition, &selections).unwrap_or(Expr::False);
-        Some(Rule { title, id, level, description, selections, condition: expr, logsource, aggregation, timeframe })
+        let expr = if near.is_some() { Expr::False } else { parse_condition(&condition, &selections).unwrap_or(Expr::False) };
+        Some(Rule { title, id, level, description, selections, condition: expr, logsource, aggregation, timeframe, near })
     }
 }
 
@@ -784,6 +824,35 @@ detection:
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].value, 110.0);
         assert_eq!(rule.aggregate(&[&a]).len(), 0);
+    }
+
+    #[test]
+    fn near_correlation() {
+        let yaml = r#"
+title: Login then process
+id: near-test
+level: high
+detection:
+  sel_a:
+    EventID: 1
+  sel_b:
+    EventID: 2
+  condition: sel_a near sel_b
+  timeframe: 5m
+"#;
+        let v: Value = serde_yaml::from_str(yaml).unwrap();
+        let rule = Rule::parse(&v).unwrap();
+        assert!(rule.near.is_some());
+        let mut a = event();
+        a.id = 1;
+        a.time = "2026-01-01T00:00:00Z".into();
+        let mut b = event();
+        b.id = 2;
+        b.time = "2026-01-01T00:02:00Z".into();
+        let pairs = rule.near_pairs(&[a.clone(), b.clone()], &rule.near.as_ref().unwrap().0, &rule.near.as_ref().unwrap().1);
+        assert_eq!(pairs.len(), 1);
+        b.time = "2026-01-01T00:20:00Z".into();
+        assert!(rule.near_pairs(&[a, b], &rule.near.as_ref().unwrap().0, &rule.near.as_ref().unwrap().1).is_empty());
     }
 
     #[test]

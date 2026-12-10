@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::Cursor;
 
+#[derive(Clone)]
 pub struct Event {
     pub record_id: u64,
     pub time: String,
