@@ -52,6 +52,7 @@ mod sdr;
 mod threatintel;
 mod office;
 mod pcap;
+mod pdbscan;
 mod portscan;
 mod reverse;
 mod secrets;
@@ -103,7 +104,7 @@ struct Builtin {
 }
 
 const BUILTINS: &[Builtin] = &[
-    Builtin { name: "Analyze file", desc: "Static analysis: overview, functions, call graph, disassembly, emulator, symbolic paths, strings, detect, carve, YARA, secrets, packets and flow logs, archives, APK signing, .NET IL, event logs, registry hives.", group: "Analysis", key: "analyze" },
+    Builtin { name: "Analyze file", desc: "Static analysis: overview, functions, call graph, disassembly, emulator, symbolic paths, strings, detect, carve, YARA, secrets, packets and flow logs, archives, APK signing, .NET IL, event logs, registry hives, PDB symbols.", group: "Analysis", key: "analyze" },
     Builtin { name: "CyberChef", desc: "Live encoding and decoding recipe with Magic and single-byte XOR brute-force.", group: "Encoding and crypto", key: "chef" },
     Builtin { name: "Crack hash", desc: "Dictionary and incremental cracking for MD5, SHA-1, SHA-256 and NTLM.", group: "Encoding and crypto", key: "crack" },
     Builtin { name: "RSA crypto", desc: "Weak-key attacks: factorisation, small exponent, common modulus, plaintext recovery.", group: "Encoding and crypto", key: "crypto" },
@@ -192,6 +193,7 @@ struct Bundle {
     dotnet: Option<Result<dotnet::Image, String>>, // Some only when the file is a .NET assembly
     evtx: Option<Result<evtx::Log, String>>,      // Some only when the file is a Windows event log
     registry: Option<Result<registry::Report, String>>, // Some only when the file is a registry hive
+    pdb: Option<Result<Vec<String>, String>>, // Some only when the file is a PDB
     office: Option<Result<office::Document, String>>, // Some only when the file is an OLE document
     uefi: Option<uefi::Firmware>, // Some only when the file holds UEFI firmware volumes
     ioc: ioc::Indicators,
@@ -316,13 +318,14 @@ fn build_bundle(path: PathBuf) -> Result<Bundle, String> {
     let dotnet = dotnet::is_dotnet(&data).then(|| dotnet::parse(&data, 6000));
     let evtx = evtx::is_evtx(&data).then(|| evtx::parse(&data, 3000));
     let registry = data.starts_with(b"regf").then(|| registry::parse_with_logs(&data, &path, 6000));
+    let pdb = pdbscan::is_pdb(&data).then(|| pdbscan::scan(&path));
     let office = office::is_ole(&data).then(|| office::parse(&data, 500));
     let uefi = uefi::is_firmware(&data).then(|| uefi::scan(&data, 200));
     let cg = callgraph::build(&data, &funcs);
     if data.len() > KEEP_DATA_MAX {
         data = Vec::new();
     }
-    Ok(Bundle { report, det, carve, emap, yara, secrets, funcs, cg, dex, dotnet, evtx, registry, office, uefi, ioc, emu, sym, data, pcap, archive, archive_deep })
+    Ok(Bundle { report, det, carve, emap, yara, secrets, funcs, cg, dex, dotnet, evtx, registry, pdb, office, uefi, ioc, emu, sym, data, pcap, archive, archive_deep })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -344,6 +347,7 @@ enum Tab {
     Dotnet,
     Evtx,
     Registry,
+    Pdb,
 }
 const TABS: &[(Tab, &str)] = &[
     (Tab::Overview, "Overview"),
@@ -363,6 +367,7 @@ const TABS: &[(Tab, &str)] = &[
     (Tab::Dotnet, ".NET IL"),
     (Tab::Evtx, "Event log"),
     (Tab::Registry, "Registry"),
+    (Tab::Pdb, "PDB"),
 ];
 
 enum View {
@@ -1082,6 +1087,7 @@ impl Toolkit {
                 let chosen = if tab == Tab::Overview {
                     match &res {
                         Ok(b) if b.registry.is_some() => Tab::Registry,
+                        Ok(b) if b.pdb.is_some() => Tab::Pdb,
                         Ok(b) if b.evtx.is_some() => Tab::Evtx,
                         Ok(b) if b.pcap.is_some() => Tab::Packets,
                         Ok(b) if b.archive.is_some() => Tab::Archive,
@@ -2162,6 +2168,7 @@ impl Toolkit {
                 Tab::Packets => b.pcap.is_some(),
                 Tab::Archive => b.archive.is_some(),
                 Tab::Registry => b.registry.is_some(),
+                Tab::Pdb => b.pdb.is_some(),
                 _ => true,
             };
             if !relevant {
@@ -2198,6 +2205,7 @@ impl Toolkit {
             Tab::Dotnet => self.tab_dotnet(b, cx),
             Tab::Evtx => self.tab_evtx(b, cx),
             Tab::Registry => self.tab_registry(b),
+            Tab::Pdb => self.tab_pdb(b),
         };
         let name = b.report.path.rsplit(['/', '\\']).next().unwrap_or("file").to_string();
         pane.child(top)
@@ -2423,6 +2431,14 @@ impl Toolkit {
                 .child(heading("Windows registry hive: keys, values and persistence paths"))
                 .child(mono_block(registry::describe(r, 600)))
                 .into_any_element(),
+        }
+    }
+
+    fn tab_pdb(&self, b: &Bundle) -> AnyElement {
+        match &b.pdb {
+            None => mono_block(vec!["Not a PDB file.".into()]).into_any_element(),
+            Some(Err(e)) => mono_block(vec![e.clone()]).into_any_element(),
+            Some(Ok(lines)) => div().flex().flex_col().gap_2().child(heading("PDB symbols")).child(mono_block(lines.clone())).into_any_element(),
         }
     }
 

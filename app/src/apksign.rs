@@ -181,7 +181,6 @@ fn verify_signature(alg: u32, pubkey_der: &[u8], signed: &[u8], sig: &[u8]) -> &
             use dsa::signature::Verifier;
             let Ok(spki) = dsa::pkcs8::SubjectPublicKeyInfoRef::from_der(pubkey_der) else { return "no DSA public key" };
             let Ok(vk) = dsa::VerifyingKey::try_from(spki) else { return "bad DSA key" };
-            use dsa::signature::SignatureEncoding;
             let Ok(sig) = dsa::Signature::from_der(sig) else { return "bad DSA DER signature" };
             if vk.verify(signed, &sig).is_ok() { "valid" } else { "INVALID" }
         }
