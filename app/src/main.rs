@@ -2686,7 +2686,7 @@ impl Toolkit {
                         .gap_2()
                         .child(heading(format!("Android DEX - {} classes, {} methods with code", info.classes.len(), info.smali.len())))
                         .child(mono_block(dex::describe(info, MAX_ROWS)))
-                        .child(heading("Java body view (if/else and do-while blocks, JADX-style)"))
+                        .child(heading("Java body view (if/else and loop blocks, JADX-style)"))
                         .child(mono_block(crate::smali::java_source(&info.smali, 60)))
                         .child(heading("Method cross references (top callees and callers)"))
                         .child(mono_block(crate::smali::xrefs(&info.smali, 40)))

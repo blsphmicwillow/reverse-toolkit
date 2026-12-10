@@ -479,8 +479,26 @@ fn structure_forward_ifs(lines: Vec<String>) -> Vec<String> {
     let mut i = 0usize;
     while i < lines.len() {
         let line = &lines[i];
-        // do { body } while (cond); from `label: body if (cond) goto label;`
         if let Some(label) = line.strip_suffix(':').filter(|l| l.starts_with("label_")) {
+            // while (!cond) { body } from `label: if (cond) goto exit; body; goto label; exit:`
+            if let Some(next) = lines.get(i + 1) {
+                if let Some((cond, exit)) = next.strip_prefix("if (").and_then(|x| x.split_once(") goto ")) {
+                    let exit = exit.trim_end_matches(';');
+                    let back = (i + 2..lines.len()).find(|&k| lines[k] == format!("goto {label};"));
+                    if let Some(k) = back {
+                        let body = &lines[i + 2..k];
+                        let refs = lines.iter().filter(|l| l.contains(&format!("goto {label};"))).count();
+                        if k > i + 2 && refs == 1 && clean(body) && lines.get(k + 1) == Some(&format!("{exit}:")) {
+                            out.push(format!("while (!({cond})) {{"));
+                            out.extend(body.iter().map(|l| format!("  {l}")));
+                            out.push("}".into());
+                            i = k + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            // do { body } while (cond); from `label: body if (cond) goto label;`
             let branch = (i + 1..lines.len()).find(|&k| lines[k].starts_with("if (") && lines[k].contains(&format!("goto {label};")));
             if let Some(k) = branch {
                 let body = &lines[i + 1..k];
@@ -717,6 +735,22 @@ mod tests {
         assert_eq!(branch_offset("v0, +7"), Some(7));
         assert_eq!(branch_offset("v0, -5"), Some(-5));
         assert_eq!(branch_offset("+7"), Some(7));
+    }
+
+    #[test]
+    fn structures_while() {
+        let lines = vec![
+            "label_0000:".into(),
+            "if (v0 >= 10) goto label_0008;".into(),
+            "v0 = v0 + 1;".into(),
+            "goto label_0000;".into(),
+            "label_0008:".into(),
+            "return;".into(),
+        ];
+        let out = structure_forward_ifs(lines).join("\n");
+        assert!(out.contains("while (!(v0 >= 10)) {"), "{out}");
+        assert!(out.contains("  v0 = v0 + 1;"), "{out}");
+        assert!(out.contains("label_0008:"), "{out}");
     }
 
     #[test]
