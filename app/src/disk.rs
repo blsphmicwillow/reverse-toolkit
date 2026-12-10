@@ -71,6 +71,76 @@ pub fn scan(path: &Path) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
+/// Read one file from a disk image by its path. Supports FAT, ext and NTFS.
+pub fn extract(path: &Path, inner: &str) -> Result<Vec<String>, String> {
+    let mut img = Image::open(path)?;
+    let parts = partitions(&mut img);
+    let mut candidates = Vec::new();
+    if parts.is_empty() {
+        let len = img.len;
+        candidates.push((0u64, len));
+    } else {
+        for p in &parts {
+            candidates.push((p.start, p.size));
+        }
+    }
+    for (start, size) in candidates {
+        if let Some(data) = extract_at(&mut img, start, size, inner) {
+            let mut lines = vec![
+                format!("Image        {}", path.display()),
+                format!("Inner path   {inner}"),
+                format!("Size         {} bytes", data.len()),
+            ];
+            let text: String = data.iter().take(4096).map(|b| if b.is_ascii_graphic() || *b == b'\n' || *b == b'\r' || *b == b'\t' { *b as char } else { '.' }).collect();
+            let printable = data.iter().filter(|b| b.is_ascii_graphic() || **b == b'\n' || **b == b'\r' || **b == b'\t').count();
+            lines.push(String::new());
+            lines.push("Hex (first 512 bytes)".into());
+            for (i, chunk) in data.chunks(16).take(32).enumerate() {
+                lines.push(format!("  {:08x}  {:<48} |{}|", i * 16, chunk.iter().map(|b| format!("{b:02x} ")).collect::<String>(), chunk.iter().map(|b| if b.is_ascii_graphic() { *b as char } else { '.' }).collect::<String>()));
+            }
+            if data.len() > 512 {
+                lines.push(format!("  ... {} more bytes", data.len() - 512));
+            }
+            if printable * 100 / data.len().max(1) > 70 {
+                lines.push(String::new());
+                lines.push("Text preview".into());
+                lines.extend(text.lines().take(80).map(str::to_string));
+            }
+            return Ok(lines);
+        }
+    }
+    Err(format!("{inner} was not found in any FAT/ext/NTFS filesystem in the image"))
+}
+
+fn extract_at(img: &mut Image, start: u64, _size: u64, inner: &str) -> Option<Vec<u8>> {
+    let head = img.read(start, 4096)?;
+    let inner = inner.trim_start_matches('/');
+    if head.get(3..11) == Some(b"NTFS    ") {
+        let ntfs = Ntfs::parse(&head)?;
+        return ntfs.read_file(img, start, inner);
+    }
+    if head.get(3..11) == Some(b"EXFAT   ") {
+        let mut x = Exfat::parse(&head)?;
+        x.load(img, start);
+        let mut recs = Vec::new();
+        if let Some(root) = x.read_chain(img, x.root) {
+            x.walk(img, &root, String::new(), 0, &mut recs);
+        }
+        let r = recs.iter().find(|r| r.path.eq_ignore_ascii_case(inner))?;
+        let mut data = if r.dir { Vec::new() } else { x.read_chain(img, r.cluster).unwrap_or_default() };
+        data.truncate(r.size as usize);
+        return Some(data);
+    }
+    if let Some(mut fat) = Fat::parse(&head) {
+        fat.load_fat(img, start);
+        return fat.read_file(img, start, inner);
+    }
+    if let Some(ext) = Ext::parse(&head) {
+        return ext.read_file(img, start, inner);
+    }
+    None
+}
+
 fn partitions(img: &mut Image) -> Vec<Part> {
     let Some(boot) = img.read(0, 512) else { return Vec::new() };
     if boot.get(510..512) != Some(&[0x55, 0xaa]) {
@@ -283,6 +353,8 @@ struct NtfsRec {
     in_use: bool,
     size: u64,
     mtime: String,
+    data_runs: Vec<(u64, u64)>,
+    resident: Vec<u8>,
 }
 
 impl Ntfs {
@@ -303,6 +375,25 @@ impl Ntfs {
             return None;
         }
         Some(Ntfs { bps, cluster_size, mft_lcn, record_size })
+    }
+
+    fn read_file(&self, img: &mut Image, start: u64, inner: &str) -> Option<Vec<u8>> {
+        let recs = self.records(img, start, 5000);
+        let (_, r) = recs.iter().find(|(p, _)| p.eq_ignore_ascii_case(inner))?;
+        if !r.resident.is_empty() {
+            return Some(r.resident.clone());
+        }
+        let mut data = Vec::new();
+        for (lcn, count) in &r.data_runs {
+            if let Some(b) = img.read(start + lcn * self.cluster_size, (*count * self.cluster_size).min(16 << 20) as usize) {
+                data.extend_from_slice(&b);
+            }
+            if data.len() > (16 << 20) {
+                break;
+            }
+        }
+        data.truncate(r.size as usize);
+        Some(data)
     }
 
     fn records(&self, img: &mut Image, start: u64, max: usize) -> Vec<(String, NtfsRec)> {
@@ -346,7 +437,7 @@ impl Ntfs {
                     path = format!("{}/{}", p.name, path);
                     parent = p.parent;
                 }
-                (path, NtfsRec { rec_no: r.rec_no, parent: r.parent, name: r.name.clone(), is_dir: r.is_dir, in_use: r.in_use, size: r.size, mtime: r.mtime.clone() })
+                (path, NtfsRec { rec_no: r.rec_no, parent: r.parent, name: r.name.clone(), is_dir: r.is_dir, in_use: r.in_use, size: r.size, mtime: r.mtime.clone(), data_runs: r.data_runs.clone(), resident: r.resident.clone() })
             })
             .collect();
         out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
@@ -428,6 +519,8 @@ impl Ntfs {
         let mut parent = 5u32;
         let mut size = 0u64;
         let mut mtime = String::new();
+        let mut data_runs: Vec<(u64, u64)> = Vec::new();
+        let mut resident: Vec<u8> = Vec::new();
         let mut p = attrs;
         while p + 8 <= rec.len() {
             let ty = u32le(&rec, p);
@@ -459,8 +552,15 @@ impl Ntfs {
             } else if ty == 0x80 && name_len == 0 {
                 if nonres {
                     size = u64le(&rec, p + 48);
+                    let roff = u16le(&rec, p + 32) as usize;
+                    data_runs = runlist(&rec[p..p + len], roff);
                 } else {
-                    size = u32le(&rec, p + 16) as u64;
+                    let vlen = u32le(&rec, p + 16) as usize;
+                    let voff = u16le(&rec, p + 20) as usize;
+                    size = vlen as u64;
+                    if let Some(v) = rec.get(p + voff..p + voff + vlen) {
+                        resident = v.to_vec();
+                    }
                 }
             }
             p += len;
@@ -468,7 +568,7 @@ impl Ntfs {
         if name.is_empty() {
             return None;
         }
-        Some(NtfsRec { rec_no: 0, parent, name, is_dir, in_use, size, mtime })
+        Some(NtfsRec { rec_no: 0, parent, name, is_dir, in_use, size, mtime, data_runs, resident })
     }
 }
 
@@ -789,6 +889,23 @@ impl Fat {
     }
 }
 
+impl Fat {
+    fn read_file(&mut self, img: &mut Image, start: u64, inner: &str) -> Option<Vec<u8>> {
+        let root = if self.kind == 32 {
+            self.read_chain(img, self.root_cluster)
+        } else {
+            let root_off = start + (self.reserved as u64 + self.fats as u64 * self.fat_size as u64) * self.bps as u64;
+            img.read(root_off, self.root_entries as usize * 32)
+        }?;
+        let mut recs = Vec::new();
+        self.walk(img, &root, String::new(), 0, &mut recs);
+        let r = recs.iter().find(|r| r.path.eq_ignore_ascii_case(inner))?;
+        let mut data = self.read_chain(img, r.cluster).unwrap_or_default();
+        data.truncate(r.size as usize);
+        Some(data)
+    }
+}
+
 fn short_name(e: &[u8]) -> String {
     let mut base: Vec<u8> = e.get(..8).unwrap_or(&[]).to_vec();
     if base.first() == Some(&0x05) {
@@ -916,6 +1033,17 @@ mod tests {
         let data = heap + bps as usize;
         img[data..data + 5].copy_from_slice(b"hello");
         img
+    }
+
+    #[test]
+    fn fat_file_extract() {
+        let p = std::env::temp_dir().join(format!("rt-fat-{}.img", std::process::id()));
+        std::fs::write(&p, fat16_image()).unwrap();
+        let lines = extract(&p, "HELLO.TXT").expect("extract");
+        let text = lines.join("\n");
+        assert!(text.contains("Size         5 bytes"), "{text}");
+        assert!(text.contains("hello"), "{text}");
+        let _ = std::fs::remove_file(p);
     }
 
     #[test]
@@ -1105,6 +1233,27 @@ impl Ext {
         }
     }
 
+    fn read_file(&self, img: &mut Image, start: u64, inner: &str) -> Option<Vec<u8>> {
+        let mut recs = Vec::new();
+        self.walk(img, start, 2, "", 0, &mut recs);
+        let r = recs.iter().find(|r| r.path.eq_ignore_ascii_case(inner))?;
+        if r.dir {
+            return Some(Vec::new());
+        }
+        let node = self.inode(img, start, r.cluster)?;
+        let mut data = Vec::new();
+        for b in self.blocks(img, start, &node) {
+            if let Some(chunk) = img.read(start + b * self.bs, self.bs as usize) {
+                data.extend_from_slice(&chunk);
+            }
+            if data.len() > (16 << 20) {
+                break;
+            }
+        }
+        data.truncate(node.size as usize);
+        Some(data)
+    }
+
     fn deleted_inodes(&self, img: &mut Image, start: u64, max: usize) -> Vec<Rec> {
         let mut out = Vec::new();
         let groups = ((self.inodes_count + self.inodes_per_group - 1) / self.inodes_per_group).min(64);
@@ -1242,6 +1391,9 @@ mod ext_tests {
         for line in lines.iter().take(80) {
             println!("{line}");
         }
+        if let Ok(lines) = super::extract(std::path::Path::new(&p), "hello.txt") {
+            println!("extract: {}", lines.iter().take(4).cloned().collect::<Vec<_>>().join(" | "));
+        }
     }
 }
 
@@ -1261,6 +1413,9 @@ mod ntfs_tests {
         println!("records={} deleted={}", recs.len(), recs.iter().filter(|r| !r.1.in_use).count());
         for (path, r) in recs.iter().take(40) {
             println!("{:<60} size={} dir={} in_use={} rec={} {}", path, r.size, r.is_dir, r.in_use, r.rec_no, r.mtime);
+        }
+        if let Ok(lines) = super::extract(std::path::Path::new(&p), "1000-bytes-file") {
+            println!("extract: {}", lines.iter().take(4).cloned().collect::<Vec<_>>().join(" | "));
         }
     }
 }

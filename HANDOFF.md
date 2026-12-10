@@ -80,7 +80,8 @@ env RUSTUP_TOOLCHAIN=stable \
   (`app/src/disk.rs`). Deleted ext directory entries and unlinked inodes are listed with
   size/mtime and free-inode noise filtered. exFAT directory sets and NTFS MFT records
   (`$FILE_NAME` paths, sizes, timestamps, deleted records) are also listed. NTFS MFT is read
-  sequentially with a `$MFT` runlist pass, so fragmented MFT layouts are followed.
+  with a `$MFT` runlist pass, so fragmented MFT layouts are followed. `image | /inner/path`
+  extracts a file from FAT, ext, exFAT or NTFS with a hex and text preview.
 - Memory images: raw, crash-dump and ELF-core scanner for PE/ELF modules, nearby paths, process
   names and high-signal strings (`app/src/mem.rs`). Symbol tables are still needed for a full
   process/token walk.

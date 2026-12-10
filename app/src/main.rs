@@ -1181,7 +1181,16 @@ impl Toolkit {
         self.disk_out = Some(vec![format!("Reading {input}...")]);
         cx.notify();
         self._disk_job = Some(cx.spawn(async move |this, cx| {
-            let res = cx.background_executor().spawn(async move { disk::scan(std::path::Path::new(&input)) }).await;
+            let res = cx.background_executor().spawn(async move {
+                let (image, inner) = match input.split_once('|') {
+                    Some((a, b)) => (a.trim().to_string(), Some(b.trim().to_string())),
+                    None => (input.clone(), None),
+                };
+                match inner {
+                    Some(path) => disk::extract(std::path::Path::new(&image), &path),
+                    None => disk::scan(std::path::Path::new(&image)),
+                }
+            }).await;
             this.update(cx, |this, cx| {
                 this.disk_busy = false;
                 this.disk_out = Some(match res {
@@ -3177,12 +3186,12 @@ impl Toolkit {
             ))
             .child(heading("Disk image path - type or Ctrl+V, then Enter"))
             .child(mono_block(vec![format!("{}|", self.disk_input)]))
-            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: usb.img   disk.dd   firmware.bin   /dev/sdb (read-only; use a copy for writes)"))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: usb.img   disk.dd   firmware.bin   image.img | /path/inside/file   /dev/sdb (read-only; use a copy for writes)"))
             .when_some(self.disk_out.clone(), |d, o| {
                 let body = o.join("\n");
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("disk-clip", "Disk image", body, cx))).child(mono_block(o))
             })
-            .child(div().text_xs().text_color(rgb(th().dim)).child("Read-only: no mount, no writes. NTFS, exFAT and ext directory passes are the next queue item."))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Read-only: no mount, no writes. Add `| /inner/path` to extract a file from FAT, ext, exFAT or NTFS."))
             .into_any_element()
     }
 
