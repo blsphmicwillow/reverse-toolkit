@@ -3387,7 +3387,7 @@ impl Toolkit {
             .child(div().flex().gap_2().child(self.back(cx)).child(button("run-sigma", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_sigma(cx)))))
             .child(div().text_lg().child("Sigma rules (native)"))
             .child(div().text_sm().text_color(rgb(th().muted)).child(
-                "Load Sigma YAML rules from a directory and evaluate their selection, filter, modifier and boolean conditions against an EVTX timeline. Supports and/or/not, 1 of prefix*, all of prefix*, contains, startswith, endswith and re.",
+                "Load Sigma YAML rules from a directory and evaluate them against an EVTX timeline. Supports and/or/not, 1 of prefix*, all of prefix*, contains, startswith, endswith, re, cidr, logsource service/category filters, and count/sum/avg/min/max aggregations with timeframes.",
             ))
             .child(heading("Rules directory | EVTX file - type or Ctrl+V, then Enter"))
             .child(mono_block(vec![format!("{}|", self.sigma_input)]))
@@ -3396,7 +3396,7 @@ impl Toolkit {
                 let body = o.join("\n");
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("sigma-clip", "Sigma matches", body, cx))).child(mono_block(o))
             })
-            .child(div().text_xs().text_color(rgb(th().dim)).child("Read-only: rules and logs stay local. Logsource selection is advisory in this pass."))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Read-only: rules and logs stay local. Aggregation and timeframe fields are evaluated per rule."))
             .into_any_element()
     }
 
