@@ -88,8 +88,9 @@ env RUSTUP_TOOLCHAIN=stable \
   process/token walk.
 - Live process/debugger: /proc list, maps, threads, fds, sockets and environment names plus
   read-only x86_64 ptrace attach with registers, bytes at RIP and stack (`app/src/proc.rs`).
-- Fuzzing: black-box mutation runner with crash/timeout detection, deduplication and saved
-  triggering inputs (`app/src/fuzz.rs`).
+- Fuzzing: black-box mutation runner with crash/timeout detection, output-fingerprint corpus
+  growth, crash deduplication, delta-minimized reproducers and saved triggering inputs
+  (`app/src/fuzz.rs`).
 - Plists and iOS backups: XML/binary plists, key rendering, Manifest.db inventory and MVT-style
   indicators (`app/src/plistscan.rs`).
 - Web security checks: headers, cookies, CORS, methods and sensitive paths with soft-404
@@ -137,8 +138,8 @@ push, update this file.
 3. DONE: symbol-free memory module/string scan. Next add a symbol-aware process/registry walk.
 4. DONE: /proc inspector and read-only ptrace register/stack capture. Next add breakpoints and
    single-step.
-5. DONE: black-box mutation fuzzing with crash/timeout capture. Next add coverage feedback and
-   input minimization.
+5. DONE: black-box fuzzing with crash/timeout capture, output novelty feedback and delta
+   minimization. Edge coverage still needs an instrumented target.
 6. DONE: plist rendering and Manifest.db inventory. Next add encrypted-backup metadata and
    more MVT indicators.
 7. DONE: low-impact web checks. Next add Nuclei-style template loading and TLS token checks.

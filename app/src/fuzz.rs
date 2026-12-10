@@ -22,6 +22,31 @@ impl Rng {
     }
 }
 
+fn command_for(target: &str, args: &str, path: &Path) -> (Command, bool) {
+    let mut cmd = Command::new(target);
+    let mut stdin_mode = false;
+    if args == "-" || args.eq_ignore_ascii_case("stdin") {
+        stdin_mode = true;
+        cmd.stdin(Stdio::piped());
+    } else if args.is_empty() {
+        cmd.arg(path);
+    } else if args.contains("@@") {
+        for a in args.split_whitespace() {
+            if a == "@@" {
+                cmd.arg(path);
+            } else {
+                cmd.arg(a);
+            }
+        }
+    } else {
+        for a in args.split_whitespace() {
+            cmd.arg(a);
+        }
+        cmd.arg(path);
+    }
+    (cmd, stdin_mode)
+}
+
 pub fn run(spec: &str) -> Vec<String> {
     let spec = spec.trim();
     if spec.is_empty() {
@@ -62,6 +87,8 @@ pub fn run(spec: &str) -> Vec<String> {
     let mut crashes = 0u32;
     let mut timeouts = 0u32;
     let mut unique: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut seen_output: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+    let mut novel = 0u32;
     let start = Instant::now();
     for i in 0..iterations {
         let seed = &seeds[rng.range(seeds.len())];
@@ -70,27 +97,7 @@ pub fn run(spec: &str) -> Vec<String> {
         if std::fs::write(&path, &input).is_err() {
             continue;
         }
-        let mut cmd = Command::new(&target);
-        let mut stdin_mode = false;
-        if args == "-" || args.eq_ignore_ascii_case("stdin") {
-            stdin_mode = true;
-            cmd.stdin(Stdio::piped());
-        } else if args.is_empty() {
-            cmd.arg(&path);
-        } else if args.contains("@@") {
-            for a in args.split_whitespace() {
-                if a == "@@" {
-                    cmd.arg(&path);
-                } else {
-                    cmd.arg(a);
-                }
-            }
-        } else {
-            for a in args.split_whitespace() {
-                cmd.arg(a);
-            }
-            cmd.arg(&path);
-        }
+        let (mut cmd, stdin_mode) = command_for(&target, &args, &path);
         cmd.stdout(Stdio::null()).stderr(Stdio::piped());
         let Ok(mut child) = cmd.spawn() else {
             lines.push(format!("iteration {i}: spawn failed"));
@@ -107,9 +114,20 @@ pub fn run(spec: &str) -> Vec<String> {
             match child.try_wait() {
                 Ok(Some(status)) => {
                     let crash = !status.success();
+                    let err = read_stderr(&mut child);
+                    let h = output_hash(&err, &status);
+                    if seen_output.insert(h) && !crash {
+                        novel += 1;
+                        if seeds.len() < 512 {
+                            seeds.push(input.clone());
+                        }
+                        if novel <= 30 {
+                            lines.push(format!("NEW OUTPUT {i}  {} bytes  stderr {}", input.len(), err.lines().next().unwrap_or("").chars().take(80).collect::<String>()));
+                        }
+                    }
                     if crash || status.code().is_none() {
                         let sig = signal_of(&status);
-                        let key = format!("signal:{sig}:{}", first_stderr(&mut child));
+                        let key = format!("signal:{sig}:{}", err.lines().next().unwrap_or("").chars().take(120).collect::<String>());
                         if unique.insert(key.clone()) {
                             crashes += 1;
                             let out = crashes_dir.join(format!("crash-{crashes:03}-{sig}.bin"));
@@ -120,6 +138,16 @@ pub fn run(spec: &str) -> Vec<String> {
                                 out.display()
                             ));
                             lines.extend(preview(&input, 48));
+                            if crashes <= 8 {
+                                let mut budget = 60usize;
+                                let small = minimize(&target, &args, &input, timeout_ms, &sig, &mut budget);
+                                if small.len() < input.len() {
+                                    let minpath = crashes_dir.join(format!("crash-{crashes:03}-{sig}-min.bin"));
+                                    let _ = std::fs::write(&minpath, &small);
+                                    lines.push(format!("MINIMIZED {} -> {} bytes ({} checks)  saved {}", input.len(), small.len(), 60 - budget, minpath.display()));
+                                    lines.extend(preview(&small, 32));
+                                }
+                            }
                         }
                     }
                     break;
@@ -147,9 +175,9 @@ pub fn run(spec: &str) -> Vec<String> {
     let secs = start.elapsed().as_secs_f64().max(0.001);
     lines.push(String::new());
     lines.push(format!("Done         {iterations} iterations in {secs:.2}s ({:.1}/s)", iterations as f64 / secs));
-    lines.push(format!("Crashes      {crashes}   timeouts {timeouts}"));
+    lines.push(format!("Crashes      {crashes}   timeouts {timeouts}   new output paths {novel}"));
     lines.push(format!("Saved        {}", crashes_dir.display()));
-    lines.push("Black-box only: no coverage feedback. Use AFL++/LibAFL when coverage-guided fuzzing is needed.".into());
+    lines.push("Black-box feedback: new stderr/exit fingerprints join the corpus, and unique crashes are delta-minimized. This is not edge coverage; use AFL++/LibAFL for instrumentation-guided fuzzing.".into());
     lines
 }
 
@@ -221,13 +249,85 @@ fn signal_of(status: &std::process::ExitStatus) -> String {
     format!("exit{}", status.code().unwrap_or(-1))
 }
 
-fn first_stderr(child: &mut std::process::Child) -> String {
+fn read_stderr(child: &mut std::process::Child) -> String {
     use std::io::Read;
     let mut s = String::new();
     if let Some(mut e) = child.stderr.take() {
         let _ = e.take(4096).read_to_string(&mut s);
     }
-    s.lines().next().unwrap_or("").chars().take(120).collect()
+    s
+}
+
+fn output_hash(stderr: &str, status: &std::process::ExitStatus) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in stderr.as_bytes().iter().chain(format!("{:?}", status.code()).as_bytes()) {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// One bounded run used by the minimizer. Returns the crash signal when the process fails.
+fn run_once(target: &str, args: &str, input: &[u8], timeout_ms: u64, path: &Path) -> Option<String> {
+    if std::fs::write(path, input).is_err() {
+        return None;
+    }
+    let (mut cmd, stdin_mode) = command_for(target, args, path);
+    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    if stdin_mode {
+        if let Some(mut si) = child.stdin.take() {
+            let _ = si.write_all(input);
+        }
+    }
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.success() {
+                    return None;
+                }
+                return Some(signal_of(&status));
+            }
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Some("timeout".into());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(2)),
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Delta-debug a crashing input while preserving the same crash signal.
+fn minimize(target: &str, args: &str, input: &[u8], timeout_ms: u64, signal: &str, budget: &mut usize) -> Vec<u8> {
+    let path = PathBuf::from(format!("/tmp/opencode/fuzz-work/min-{}.bin", std::process::id()));
+    let mut best = input.to_vec();
+    let mut chunk = (best.len() / 2).max(1);
+    while chunk >= 1 && *budget > 0 {
+        let mut progress = false;
+        let mut i = 0usize;
+        while i < best.len() && *budget > 0 {
+            let mut cand = best.clone();
+            let end = (i + chunk).min(cand.len());
+            cand.drain(i..end);
+            *budget -= 1;
+            if run_once(target, args, &cand, timeout_ms, &path).as_deref() == Some(signal) {
+                best = cand;
+                progress = true;
+            } else {
+                i += chunk;
+            }
+        }
+        if !progress {
+            if chunk == 1 {
+                break;
+            }
+            chunk /= 2;
+        }
+    }
+    best
 }
 
 fn preview(bytes: &[u8], max: usize) -> Vec<String> {

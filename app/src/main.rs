@@ -134,7 +134,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "RFID decoder (Proxmark)", desc: "Decode EM4100, HID Wiegand 26/34 and Mifare/DESFire UIDs from raw bits or hex.", group: "Hardware", key: "rfid" },
     Builtin { name: "OSINT location (cameras)", desc: "Reverse geocode and nearby surveillance / ALPR cameras.", group: "OSINT and live data", key: "osint" },
     Builtin { name: "Exploit kit", desc: "De Bruijn pattern, offset finder, bad characters, shellcode and corpus mutations.", group: "Exploitation", key: "exploit" },
-    Builtin { name: "Fuzzer", desc: "Black-box mutation fuzzer: spawn a target, detect crashes/timeouts, deduplicate and save triggering inputs.", group: "Exploitation", key: "fuzz" },
+    Builtin { name: "Fuzzer", desc: "Black-box mutation fuzzer with output novelty, crash dedupe and delta-minimized reproducers.", group: "Exploitation", key: "fuzz" },
     Builtin { name: "Symbolic solver", desc: "Bit-vector constraints over u8/u16/u32/u64 with a pure-Rust SAT backend: arithmetic, bitwise, shifts and comparisons.", group: "Exploitation", key: "symbolic" },
 ];
 
@@ -3367,7 +3367,7 @@ impl Toolkit {
             .child(div().text_lg().child("Mutation fuzzer (native)"))
             .child(div().text_sm().text_color(rgb(th().warn)).child("For authorized testing only. The target process is executed with generated inputs."))
             .child(div().text_sm().text_color(rgb(th().muted)).child(
-                "AFL++ / Honggfuzz / LibAFL / Boofuzz style black-box smoke fuzzing: mutate seed inputs, spawn the target with the input file, detect signals and timeouts, deduplicate crashes and save the triggering bytes.",
+                "AFL++ / Honggfuzz / LibAFL / Boofuzz style black-box smoke fuzzing: mutate a seed corpus, spawn the target, detect signals and timeouts, grow the corpus on new stderr/exit fingerprints, deduplicate crashes and delta-minimize reproducers.",
             ))
             .child(heading("Target | args | iterations | timeout_ms - type or Ctrl+V, then Enter"))
             .child(mono_block(vec![format!("{}|", self.fuzz_input)]))
@@ -3376,7 +3376,7 @@ impl Toolkit {
                 let body = o.join("\n");
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("fuzz-clip", "Fuzzing", body, cx))).child(mono_block(o))
             })
-            .child(div().text_xs().text_color(rgb(th().dim)).child("Crashes are saved under /tmp/opencode/fuzz-crashes. No coverage feedback; use AFL++/LibAFL for coverage-guided runs."))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Crashes and minimized inputs are saved under /tmp/opencode/fuzz-crashes. Output novelty is not edge coverage; use AFL++/LibAFL for instrumentation-guided runs."))
             .into_any_element()
     }
 
