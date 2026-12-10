@@ -227,6 +227,96 @@ fn cookie_findings(headers: &[(String, String)], out: &mut Vec<(String, String, 
     }
 }
 
+fn split_args(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote = false;
+    let mut escape = false;
+    for c in s.chars() {
+        if escape {
+            cur.push(c);
+            escape = false;
+        } else if c == '\\' {
+            cur.push(c);
+            escape = true;
+        } else if c == '"' {
+            quote = !quote;
+            cur.push(c);
+        } else if c == ',' && !quote {
+            out.push(cur.trim().to_string());
+            cur.clear();
+        } else {
+            cur.push(c);
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur.trim().to_string());
+    }
+    out
+}
+
+fn dsl_text(part: &str, r: &Resp) -> Option<String> {
+    let p = part.trim();
+    if p.eq_ignore_ascii_case("body") {
+        Some(r.body.clone())
+    } else if p.eq_ignore_ascii_case("header") || p.eq_ignore_ascii_case("headers") {
+        Some(r.headers.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("\n"))
+    } else if p.eq_ignore_ascii_case("all") {
+        Some(format!("{}\n{}", r.headers.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("\n"), r.body))
+    } else if p.eq_ignore_ascii_case("tolower(body)") {
+        Some(r.body.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn dsl_eval(expr: &str, r: &Resp) -> bool {
+    let e = expr.trim();
+    if let Some((a, b)) = e.split_once(" && ") {
+        return dsl_eval(a, r) && dsl_eval(b, r);
+    }
+    if let Some((a, b)) = e.split_once(" || ") {
+        return dsl_eval(a, r) || dsl_eval(b, r);
+    }
+    for op in [">=", "<=", "==", "!=", ">", "<"] {
+        if let Some((lhs, rhs)) = e.split_once(op) {
+            let Ok(want) = rhs.trim().parse::<i64>() else { return false };
+            let got = match lhs.trim() {
+                "status_code" => r.status as i64,
+                "len(body)" => r.body.len() as i64,
+                _ => return false,
+            };
+            return match op {
+                ">=" => got >= want,
+                "<=" => got <= want,
+                "==" => got == want,
+                "!=" => got != want,
+                ">" => got > want,
+                _ => got < want,
+            };
+        }
+    }
+    if let Some(args) = e.strip_prefix("contains(").and_then(|x| x.strip_suffix(')')) {
+        let a = split_args(args);
+        if a.len() == 2 {
+            if let Some(hay) = dsl_text(&a[0], r) {
+                let needle = a[1].trim().trim_matches('"');
+                return hay.contains(needle);
+            }
+        }
+    }
+    if let Some(args) = e.strip_prefix("regex(").and_then(|x| x.strip_suffix(')')) {
+        let a = split_args(args);
+        if a.len() == 2 {
+            let pat = a[0].trim().trim_matches('"');
+            if let Some(hay) = dsl_text(&a[1], r) {
+                return regex::Regex::new(pat).map(|re| re.is_match(&hay)).unwrap_or(false);
+            }
+        }
+    }
+    false
+}
+
 fn template_files(path: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if path.is_file() {
@@ -284,6 +374,25 @@ fn matcher_pass(m: &Value, r: &Resp) -> bool {
             let sizes = values(m.get("size").unwrap_or(&Value::Null));
             sizes.iter().any(|c| c.parse::<usize>().ok() == Some(r.body.len()))
         }
+        "dsl" => {
+            let exprs = m.get("dsl").map(values).unwrap_or_default();
+            let all = m.get("condition").and_then(|x| x.as_str()).unwrap_or("and").eq_ignore_ascii_case("and");
+            if exprs.is_empty() {
+                false
+            } else if all {
+                exprs.iter().all(|e| dsl_eval(e, r))
+            } else {
+                exprs.iter().any(|e| dsl_eval(e, r))
+            }
+        }
+        "binary" => {
+            let pats = m.get("binary").map(values).unwrap_or_default();
+            pats.iter().any(|hex| {
+                let compact: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
+                let bytes: Vec<u8> = (0..compact.len() / 2).filter_map(|i| u8::from_str_radix(&compact[i * 2..i * 2 + 2], 16).ok()).collect();
+                !bytes.is_empty() && r.body.as_bytes().windows(bytes.len()).any(|w| w == bytes.as_slice())
+            })
+        }
         "word" => {
             let words = m.get("words").map(values).unwrap_or_default();
             let all = m.get("condition").and_then(|x| x.as_str()).unwrap_or("or").eq_ignore_ascii_case("and");
@@ -314,7 +423,7 @@ fn matcher_pass(m: &Value, r: &Resp) -> bool {
 
 fn supported_matchers(req: &Value) -> bool {
     req.get("matchers").and_then(|x| x.as_sequence()).map(|ms| {
-        !ms.is_empty() && ms.iter().all(|m| matches!(m.get("type").and_then(|x| x.as_str()).unwrap_or(""), "status" | "word" | "regex" | "size"))
+        !ms.is_empty() && ms.iter().all(|m| matches!(m.get("type").and_then(|x| x.as_str()).unwrap_or(""), "status" | "word" | "regex" | "size" | "dsl" | "binary"))
     }).unwrap_or(false)
 }
 
@@ -426,6 +535,17 @@ mod tests {
 "#;
         let m: Value = serde_yaml::from_str(miss).unwrap();
         assert!(!matcher_pass(m.as_sequence().unwrap().first().unwrap(), &r));
+    }
+
+    #[test]
+    fn nuclei_dsl_and_binary() {
+        let r = Resp { status: 200, headers: vec![("content-type".into(), "text/html".into())], body: "Hello Evil".into() };
+        assert!(dsl_eval("status_code == 200 && contains(body, \"Evil\")", &r));
+        assert!(dsl_eval("len(body) > 5", &r));
+        assert!(dsl_eval("regex(\"Evil$\", body)", &r));
+        assert!(dsl_eval("contains(tolower(body), \"evil\")", &r));
+        let m: Value = serde_yaml::from_str("- type: binary\n  binary: [\"48656c6c6f\"]\n").unwrap();
+        assert!(matcher_pass(m.as_sequence().unwrap().first().unwrap(), &r));
     }
 
     #[test]

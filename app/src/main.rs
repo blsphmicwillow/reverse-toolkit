@@ -3486,7 +3486,7 @@ impl Toolkit {
             .child(div().text_lg().child("Web security checks (native)"))
             .child(div().text_sm().text_color(rgb(th().warn)).child("For authorized targets only. Low-impact GET/OPTIONS checks, no exploitation."))
             .child(div().text_sm().text_color(rgb(th().muted)).child(
-                "ZAP / Nuclei style safe checks: HSTS and TLS token hygiene, CSP, clickjacking, nosniff, referrer and permissions policy, cookie flags and prefixes, CORS reflection or wildcard, advertised methods, sensitive paths with soft-404 avoidance, and GET-only Nuclei-style YAML templates with status/word/regex/size matchers.",
+                "ZAP / Nuclei style safe checks: HSTS and TLS token hygiene, CSP, clickjacking, nosniff, referrer and permissions policy, cookie flags and prefixes, CORS reflection or wildcard, advertised methods, sensitive paths with soft-404 avoidance, and GET-only Nuclei-style YAML templates with status/word/regex/size/DSL/binary matchers.",
             ))
             .child(heading("URL or host, optionally | templates path - type or Ctrl+V, then Enter"))
             .child(mono_block(vec![format!("{}|", self.wc_input)]))

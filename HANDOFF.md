@@ -108,8 +108,8 @@ env RUSTUP_TOOLCHAIN=stable \
   Manifest.plist/Status.plist encryption, passcode and keybag metadata, and expanded MVT-style
   indicators (`app/src/plistscan.rs`).
 - Web security checks: headers, cookie/token hygiene, HSTS, CORS, methods, sensitive paths with
-  soft-404 avoidance, and GET-only Nuclei-style YAML templates with status/word/regex/size
-  matchers (`app/src/webcheck.rs`).
+  soft-404 avoidance, and GET-only Nuclei-style YAML templates with status/word/regex/size,
+  DSL and binary matchers (`app/src/webcheck.rs`).
 - Sigma: YAML rule loader, field modifiers (including CIDR), boolean conditions, logsource
   service/category filters, count/sum/avg/min/max aggregations and near correlation over
   timeframes (`app/src/sigma.rs`).
