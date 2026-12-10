@@ -367,6 +367,8 @@ struct Toolkit {
     ext_blackarch: Vec<catalog::ExtTool>,
     ext_kali: Vec<catalog::ExtTool>,
     ext_page: usize,
+    ext_category: Option<String>,
+    ext_mapped_only: bool,
     selected: Option<usize>,
     query: String,
     focus: FocusHandle,
@@ -604,6 +606,8 @@ impl Toolkit {
             ext_blackarch,
             ext_kali,
             ext_page: 0,
+            ext_category: None,
+            ext_mapped_only: false,
             selected: None,
             query: String::new(),
             focus: cx.focus_handle(),
@@ -1604,6 +1608,8 @@ impl Toolkit {
                     .bg(rgb(if active { th().surface_hi } else { th().nav }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.ext_page = 0;
+                        this.ext_category = None;
+                        this.ext_mapped_only = false;
                         this.go(View::Extended(src), cx);
                     })),
             );
@@ -1636,9 +1642,17 @@ impl Toolkit {
             ExtSource::Kali => ("Kali tools", &self.ext_kali),
         };
         let q = self.query.to_lowercase();
+        let mut cats: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        for t in all.iter() {
+            *cats.entry(t.category.clone()).or_default() += 1;
+        }
+        let mut cat_list: Vec<(String, usize)> = cats.into_iter().collect();
+        cat_list.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
         let hits: Vec<&catalog::ExtTool> = all
             .iter()
             .filter(|t| q.is_empty() || t.tool.name.to_lowercase().contains(&q) || t.tool.desc.to_lowercase().contains(&q) || t.category.to_lowercase().contains(&q))
+            .filter(|t| self.ext_category.as_ref().map_or(true, |c| &t.category == c))
+            .filter(|t| !self.ext_mapped_only || t.tool.engine.is_some())
             .collect();
         let per = 80usize;
         let pages = (hits.len() + per - 1) / per;
@@ -1715,7 +1729,30 @@ impl Toolkit {
                         hits.len(),
                     )))
                     .child(top)
-                    .child(self.search_bar("ext-search", false, cx)),
+                    .child(self.search_bar("ext-search", false, cx))
+                    .child({
+                        let mut chips = div().flex().flex_wrap().gap_1();
+                        chips = chips.child(button("ext-cat-all", format!("All ({})", all.len())).when(self.ext_category.is_none(), |d| d.bg(rgb(th().good_bg))).on_click(cx.listener(|this, _, _, cx| {
+                            this.ext_category = None;
+                            this.ext_page = 0;
+                            cx.notify();
+                        })));
+                        for (cat, n) in cat_list.iter().take(18) {
+                            let c = cat.clone();
+                            let active = self.ext_category.as_ref() == Some(cat);
+                            chips = chips.child(button(SharedString::from(format!("ext-cat-{cat}")), format!("{cat} ({n})")).when(active, |d| d.bg(rgb(th().good_bg))).on_click(cx.listener(move |this, _, _, cx| {
+                                this.ext_category = Some(c.clone());
+                                this.ext_page = 0;
+                                cx.notify();
+                            })));
+                        }
+                        chips = chips.child(button("ext-mapped", "Mapped only").when(self.ext_mapped_only, |d| d.bg(rgb(th().good_bg))).on_click(cx.listener(|this, _, _, cx| {
+                            this.ext_mapped_only = !this.ext_mapped_only;
+                            this.ext_page = 0;
+                            cx.notify();
+                        })));
+                        chips
+                    }),
             )
             .child(div().id("ext-scroll").flex_1().min_h(px(0.)).overflow_y_scroll().px_3().pb_3().child(rows))
             .into_any_element()
