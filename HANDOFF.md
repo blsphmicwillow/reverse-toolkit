@@ -95,8 +95,9 @@ env RUSTUP_TOOLCHAIN=stable \
   values, timestamps, typed value rendering and Run/RunOnce/Winlogon/Services/IFEO persistence
   paths (`app/src/registry.rs`), shown as an analysis tab for .hive/.dat files.
 - Live process/debugger: /proc list, maps, threads, fds, sockets and environment names, x86_64
-  ptrace attach with registers/bytes/stack, one-shot software breakpoints with byte restoration,
-  and single-step with per-instruction disassembly (`app/src/proc.rs`).
+  ptrace attach with registers/bytes/stack, an RBP-chain call stack with module offsets,
+  one-shot software breakpoints with byte restoration, and single-step with per-instruction
+  disassembly (`app/src/proc.rs`).
 - Fuzzing: black-box mutation runner with crash/timeout detection, output-fingerprint corpus
   growth, crash deduplication, delta-minimized reproducers and saved triggering inputs
   (`app/src/fuzz.rs`).

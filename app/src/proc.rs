@@ -188,6 +188,14 @@ pub fn attach(pid: u32) -> Result<Vec<String>, String> {
             } else {
                 out.push("  (could not read the stack)".into());
             }
+            out.push(String::new());
+            out.push("Call stack (RBP chain)".into());
+            let frames = stack_frames(pid, regs.rbp);
+            if frames.is_empty() {
+                out.push("  (no readable frame pointers; the binary may be compiled without them)".into());
+            } else {
+                out.extend(frames);
+            }
         }
         libc::ptrace(libc::PTRACE_DETACH, pid as libc::pid_t, 0, 0);
         out.push(String::new());
@@ -359,6 +367,49 @@ pub fn single_step(_pid: u32, _steps: usize) -> Result<Vec<String>, String> {
     Err("Single-step currently handles x86_64 Linux only.".into())
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn stack_frames(pid: u32, mut rbp: u64) -> Vec<String> {
+    let mut out = Vec::new();
+    for i in 0..16 {
+        if rbp < 0x1000 || rbp % 8 != 0 {
+            break;
+        }
+        let Ok(b) = read_bytes(pid, rbp, 16) else { break };
+        if b.len() < 16 {
+            break;
+        }
+        let next = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+        let ret = u64::from_le_bytes([b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]]);
+        if ret != 0 {
+            out.push(format!("  #{i:<2} {ret:#018x}  {}", module_for(pid, ret)));
+        }
+        if next <= rbp || next - rbp > 0x100000 {
+            break;
+        }
+        rbp = next;
+    }
+    out
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn module_for(pid: u32, addr: u64) -> String {
+    let Ok(maps) = fs::read_to_string(format!("/proc/{pid}/maps")) else { return String::new() };
+    for line in maps.lines() {
+        let mut f = line.split_whitespace();
+        let Some(range) = f.next() else { continue };
+        let Some((a, b)) = range.split_once('-') else { continue };
+        let (Ok(a), Ok(b)) = (u64::from_str_radix(a, 16), u64::from_str_radix(b, 16)) else { continue };
+        if addr >= a && addr < b {
+            let path = line.split_whitespace().nth(5).unwrap_or("");
+            if path.is_empty() {
+                return format!("[anon {:#x}]", addr - a);
+            }
+            return format!("{path}+{:#x}", addr - a);
+        }
+    }
+    String::new()
+}
+
 pub fn read_mem(pid: u32, addr: u64, len: usize) -> Result<Vec<String>, String> {
     #[cfg(target_os = "linux")]
     {
@@ -427,6 +478,7 @@ mod tests {
         let out = attach(child.id()).expect("attach child");
         assert!(out.iter().any(|l| l.contains("RIP")));
         assert!(out.iter().any(|l| l.contains("Detached")));
+        assert!(out.iter().any(|l| l.contains("Call stack")));
         let _ = child.kill();
         let _ = child.wait();
     }
