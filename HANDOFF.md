@@ -74,7 +74,9 @@ env RUSTUP_TOOLCHAIN=stable \
 - Disk images: MBR and GPT partition tables, FAT12/16/32 listing with long names and deleted
   entries, ext2/3/4 directory traversal with inode numbers and mtime, and a file timeline
   (`app/src/disk.rs`). Deleted ext directory entries and unlinked inodes are listed with
-  size/mtime and free-inode noise filtered. NTFS/exFAT are next.
+  size/mtime and free-inode noise filtered. exFAT directory sets and NTFS MFT records
+  (`$FILE_NAME` paths, sizes, timestamps, deleted records) are also listed. NTFS MFT is read
+  sequentially, so heavily fragmented MFTs need the runlist pass next.
 - Memory images: raw, crash-dump and ELF-core scanner for PE/ELF modules, nearby paths, process
   names and high-signal strings (`app/src/mem.rs`). Symbol tables are still needed for a full
   process/token walk.
@@ -112,8 +114,8 @@ Do these one at a time. Each one is a batch: implement, test, reload preserving 
 push, update this file.
 
 1. DONE: APK `classes.dex` extraction and Smali in the Archive tab.
-2. DONE: MBR/GPT, FAT12/16/32, ext2/3/4 and ext deleted inode metadata; next add NTFS and exFAT
-   directory passes.
+2. DONE: MBR/GPT, FAT12/16/32, ext2/3/4, ext deleted inodes, exFAT and NTFS MFT listing. Next
+   add NTFS runlist traversal and resident/non-resident data extraction.
 3. DONE: symbol-free memory module/string scan. Next add a symbol-aware process/registry walk.
 4. DONE: /proc inspector and read-only ptrace register/stack capture. Next add breakpoints and
    single-step.

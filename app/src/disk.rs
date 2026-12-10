@@ -138,11 +138,37 @@ fn fs_at(img: &mut Image, start: u64, size: u64, lines: &mut Vec<String>, idx: u
     let Some(head) = img.read(start, 4096) else { return };
     let prefix = format!("  [{idx}]");
     if head.get(3..11) == Some(b"NTFS    ") {
-        lines.push(format!("{prefix} NTFS filesystem (not listed yet)"));
+        if let Some(ntfs) = Ntfs::parse(&head) {
+            lines.push(format!("{prefix} NTFS  {} B/sector  {} B/cluster  MFT LCN {}  record {} B", ntfs.bps, ntfs.cluster_size, ntfs.mft_lcn, ntfs.record_size));
+            let recs = ntfs.records(img, start, 5000);
+            lines.push(format!("{prefix} {} MFT records ({} deleted)", recs.len(), recs.iter().filter(|r| !r.1.in_use).count()));
+            for (path, r) in recs.iter().take(300) {
+                lines.push(format!("{prefix}   {:<1} {:<58} {:>10}  rec {:>6}  {}", if r.is_dir { "D" } else { "F" }, path, r.size, r.rec_no, r.mtime));
+            }
+        }
         return;
     }
     if head.get(3..11) == Some(b"EXFAT   ") {
-        lines.push(format!("{prefix} exFAT filesystem (not listed yet)"));
+        if let Some(mut x) = Exfat::parse(&head) {
+            x.load(img, start);
+            lines.push(format!("{prefix} exFAT  label {:?}  {} B/sector  {} B/cluster  root cluster {}", x.label, x.bps, x.cluster_size, x.root));
+            let mut recs = Vec::new();
+            if let Some(root) = x.read_chain(img, x.root) {
+                x.walk(img, &root, String::new(), 0, &mut recs);
+            }
+            lines.push(format!("{prefix} {} entries", recs.len()));
+            for r in recs.iter().take(300) {
+                lines.push(format!("{prefix}   {:<1} {:<52} {:>10}  cl {:>7}  {}", if r.dir { "D" } else { "F" }, r.path, r.size, r.cluster, r.mtime));
+            }
+            let mut timeline: Vec<&Rec> = recs.iter().filter(|r| !r.mtime.is_empty()).collect();
+            timeline.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+            if !timeline.is_empty() {
+                lines.push(format!("{prefix} Timeline (newest first)"));
+                for r in timeline.iter().take(40) {
+                    lines.push(format!("{prefix}   {}  {}", r.mtime, r.path));
+                }
+            }
+        }
         return;
     }
     if let Some(ext) = Ext::parse(&head) {
@@ -207,6 +233,301 @@ fn fs_at(img: &mut Image, start: u64, size: u64, lines: &mut Vec<String>, idx: u
     }
 }
 
+struct Ntfs {
+    bps: u64,
+    cluster_size: u64,
+    mft_lcn: u64,
+    record_size: usize,
+}
+
+struct NtfsRec {
+    rec_no: u32,
+    parent: u32,
+    name: String,
+    is_dir: bool,
+    in_use: bool,
+    size: u64,
+    mtime: String,
+}
+
+impl Ntfs {
+    fn parse(boot: &[u8]) -> Option<Self> {
+        if boot.get(3..11)? != b"NTFS    " {
+            return None;
+        }
+        let bps = u16le(boot, 11) as u64;
+        let spc = *boot.get(13)? as u64;
+        if bps < 128 || spc == 0 {
+            return None;
+        }
+        let cluster_size = bps * spc;
+        let mft_lcn = u64le(boot, 48);
+        let cpr = *boot.get(64)? as i8;
+        let record_size = if cpr < 0 { 1usize << (-cpr as u32).min(20) } else { (cpr as u64 * cluster_size) as usize };
+        if record_size < 256 || record_size > 65536 {
+            return None;
+        }
+        Some(Ntfs { bps, cluster_size, mft_lcn, record_size })
+    }
+
+    fn records(&self, img: &mut Image, start: u64, max: usize) -> Vec<(String, NtfsRec)> {
+        let mft = start + self.mft_lcn * self.cluster_size;
+        let mut raw = Vec::new();
+        for i in 0..max {
+            let off = mft + i as u64 * self.record_size as u64;
+            let Some(r) = img.read(off, self.record_size) else { break };
+            if let Some(mut rec) = self.record(&r) {
+                rec.rec_no = i as u32;
+                raw.push(rec);
+            }
+        }
+        let map: std::collections::HashMap<u32, usize> = raw.iter().enumerate().map(|(i, r)| (r.rec_no, i)).collect();
+        let mut out: Vec<(String, NtfsRec)> = raw
+            .iter()
+            .filter(|r| r.name != "." && !r.name.is_empty())
+            .map(|r| {
+                let mut path = r.name.clone();
+                let mut parent = r.parent;
+                for _ in 0..16 {
+                    if parent == 5 || parent == r.rec_no {
+                        break;
+                    }
+                    let Some(&pi) = map.get(&parent) else { break };
+                    let p = &raw[pi];
+                    if p.name == "." || p.name.is_empty() {
+                        break;
+                    }
+                    path = format!("{}/{}", p.name, path);
+                    parent = p.parent;
+                }
+                (path, NtfsRec { rec_no: r.rec_no, parent: r.parent, name: r.name.clone(), is_dir: r.is_dir, in_use: r.in_use, size: r.size, mtime: r.mtime.clone() })
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        out
+    }
+
+    fn record(&self, raw: &[u8]) -> Option<NtfsRec> {
+        if raw.get(..4)? != b"FILE" {
+            return None;
+        }
+        let mut rec = raw.to_vec();
+        let usa_off = u16le(&rec, 4) as usize;
+        let usa_count = u16le(&rec, 6) as usize;
+        if usa_off + usa_count * 2 > rec.len() || usa_count < 2 {
+            return None;
+        }
+        let usn = [rec[usa_off], rec[usa_off + 1]];
+        for i in 1..usa_count {
+            let end = i * self.bps as usize;
+            if end > rec.len() || end < 2 {
+                return None;
+            }
+            if rec[end - 2..end] != usn {
+                return None;
+            }
+            let src = [rec[usa_off + i * 2], rec[usa_off + i * 2 + 1]];
+            rec[end - 2..end].copy_from_slice(&src);
+        }
+        let flags = u16le(&rec, 22);
+        let in_use = flags & 1 != 0;
+        let is_dir = flags & 2 != 0;
+        let attrs = u16le(&rec, 20) as usize;
+        let mut name = String::new();
+        let mut parent = 5u32;
+        let mut size = 0u64;
+        let mut mtime = String::new();
+        let mut p = attrs;
+        while p + 8 <= rec.len() {
+            let ty = u32le(&rec, p);
+            if ty == 0xffff_ffff {
+                break;
+            }
+            let len = u32le(&rec, p + 4) as usize;
+            if len < 8 || p + len > rec.len() {
+                break;
+            }
+            let nonres = rec[p + 8] != 0;
+            let name_len = rec[p + 9] as usize;
+            if ty == 0x30 && !nonres && name_len == 0 {
+                let vlen = u32le(&rec, p + 16) as usize;
+                let voff = u16le(&rec, p + 20) as usize;
+                if let Some(v) = rec.get(p + voff..p + voff + vlen) {
+                    if v.len() >= 66 {
+                        let ns = v[65];
+                        if ns != 2 {
+                            parent = (u64le(v, 0) & 0x0000_ffff_ffff_ffff) as u32;
+                            let nlen = v[64] as usize;
+                            let units: Vec<u16> = (0..nlen.min(255)).map(|i| u16le(v, 66 + i * 2)).collect();
+                            name = String::from_utf16_lossy(&units);
+                            size = u64le(v, 48);
+                            mtime = filetime(u64le(v, 16));
+                        }
+                    }
+                }
+            } else if ty == 0x80 && name_len == 0 {
+                if nonres {
+                    size = u64le(&rec, p + 48);
+                } else {
+                    size = u32le(&rec, p + 16) as u64;
+                }
+            }
+            p += len;
+        }
+        if name.is_empty() {
+            return None;
+        }
+        Some(NtfsRec { rec_no: 0, parent, name, is_dir, in_use, size, mtime })
+    }
+}
+
+fn filetime(t: u64) -> String {
+    if t == 0 {
+        return String::new();
+    }
+    let secs = (t / 10_000_000) as i64 - 11_644_473_600;
+    if secs < 0 {
+        return String::new();
+    }
+    unix_time(secs as u32)
+}
+
+struct Exfat {
+    bps: u64,
+    cluster_size: u64,
+    fat_off: u64,
+    fat_len: u64,
+    heap_off: u64,
+    root: u32,
+    label: String,
+    part_start: u64,
+    fat: Vec<u8>,
+}
+
+impl Exfat {
+    fn parse(boot: &[u8]) -> Option<Self> {
+        if boot.get(3..11)? != b"EXFAT   " {
+            return None;
+        }
+        let bps_shift = *boot.get(108)?;
+        let spc_shift = *boot.get(109)?;
+        if bps_shift > 16 || spc_shift > 8 {
+            return None;
+        }
+        let bps = 1u64 << bps_shift;
+        let cluster_size = bps << spc_shift;
+        let fat_off = u32le(boot, 80) as u64;
+        let fat_len = u32le(boot, 84) as u64;
+        let heap_off = u32le(boot, 88) as u64;
+        let root = u32le(boot, 96);
+        let label_units: Vec<u16> = (0..11).map(|i| u16le(boot, 112 + i * 2)).take_while(|c| *c != 0).collect();
+        let label = String::from_utf16_lossy(&label_units);
+        Some(Exfat { bps, cluster_size, fat_off, fat_len, heap_off, root, label, part_start: 0, fat: Vec::new() })
+    }
+
+    fn load(&mut self, img: &mut Image, part_start: u64) {
+        self.part_start = part_start;
+        self.fat = img.read(part_start + self.fat_off * self.bps, (self.fat_len * self.bps).min(16 << 20) as usize).unwrap_or_default();
+    }
+
+    fn next(&self, c: u32) -> u32 {
+        u32le(&self.fat, c as usize * 4)
+    }
+
+    fn read_chain(&mut self, img: &mut Image, start: u32) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut c = start;
+        for _ in 0..4096 {
+            if c < 2 || c >= 0xffff_fff7 {
+                break;
+            }
+            let off = self.part_start + self.heap_off * self.bps + (c as u64 - 2) * self.cluster_size;
+            if let Some(b) = img.read(off, self.cluster_size as usize) {
+                out.extend_from_slice(&b);
+            }
+            if out.len() > (16 << 20) {
+                break;
+            }
+            let n = self.next(c);
+            if n == c || n >= 0xffff_fff8 {
+                break;
+            }
+            c = n;
+        }
+        Some(out)
+    }
+
+    fn walk(&mut self, img: &mut Image, data: &[u8], path: String, depth: usize, out: &mut Vec<Rec>) {
+        if depth > 4 || out.len() > 800 {
+            return;
+        }
+        let mut i = 0usize;
+        while i + 32 <= data.len() {
+            let ty = data[i];
+            if ty == 0 {
+                break;
+            }
+            if ty == 0x85 {
+                let sec = data[i + 1] as usize;
+                if sec < 2 || i + 32 * (sec + 1) > data.len() {
+                    i += 32;
+                    continue;
+                }
+                let attrs = u16le(data, i + 4);
+                let mtime = exfat_time(u32le(data, i + 12));
+                let stream = i + 32;
+                let name_len = data[stream + 3] as usize;
+                let first = u32le(data, stream + 20);
+                let size = u64le(data, stream + 24);
+                let mut units = Vec::new();
+                for n in 0..sec.saturating_sub(1) {
+                    let e = i + 32 * (n + 2);
+                    if data.get(e) == Some(&0xc1) {
+                        for c in 0..15 {
+                            units.push(u16le(data, e + 2 + c * 2));
+                        }
+                    }
+                }
+                units.truncate(name_len);
+                let name = String::from_utf16_lossy(&units);
+                let is_dir = attrs & 0x10 != 0;
+                if !name.is_empty() {
+                    let full = if path.is_empty() { name.clone() } else { format!("{path}/{name}") };
+                    out.push(Rec {
+                        path: full.clone(),
+                        size: size.min(u32::MAX as u64) as u32,
+                        cluster: first,
+                        dir: is_dir,
+                        deleted: false,
+                        mtime,
+                    });
+                    if is_dir && first >= 2 {
+                        if let Some(child) = self.read_chain(img, first) {
+                            self.walk(img, &child, full, depth + 1, out);
+                        }
+                    }
+                }
+                i += 32 * (sec + 1);
+                continue;
+            }
+            i += 32;
+        }
+    }
+}
+
+fn exfat_time(t: u32) -> String {
+    if t == 0 {
+        return String::new();
+    }
+    let y = 1980 + ((t >> 25) & 0x7f);
+    let m = (t >> 21) & 0x0f;
+    let d = (t >> 16) & 0x1f;
+    let h = (t >> 11) & 0x1f;
+    let mi = (t >> 5) & 0x3f;
+    let s = (t & 0x1f) * 2;
+    format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}:{s:02}")
+}
+
 struct Fat {
     bps: u16,
     spc: u8,
@@ -222,6 +543,7 @@ struct Fat {
     fat: Vec<u8>,
 }
 
+#[derive(Debug)]
 struct Rec {
     path: String,
     size: u32,
@@ -471,12 +793,65 @@ mod tests {
         img
     }
 
+    fn exfat_image() -> Vec<u8> {
+        let bps = 512u32;
+        let mut img = vec![0u8; bps as usize * 8];
+        img[3..11].copy_from_slice(b"EXFAT   ");
+        img[80..84].copy_from_slice(&1u32.to_le_bytes()); // fat offset sector
+        img[84..88].copy_from_slice(&1u32.to_le_bytes()); // fat length
+        img[88..92].copy_from_slice(&2u32.to_le_bytes()); // cluster heap sector
+        img[92..96].copy_from_slice(&16u32.to_le_bytes()); // cluster count
+        img[96..100].copy_from_slice(&2u32.to_le_bytes()); // root cluster
+        img[108] = 9; // 512 B sector
+        img[109] = 0; // 1 sector/cluster
+        let fat = bps as usize;
+        img[fat..fat + 4].copy_from_slice(&0xfffffff8u32.to_le_bytes());
+        img[fat + 4..fat + 8].copy_from_slice(&0xffffffffu32.to_le_bytes());
+        img[fat + 8..fat + 12].copy_from_slice(&0xffffffffu32.to_le_bytes());
+        img[fat + 12..fat + 16].copy_from_slice(&0xffffffffu32.to_le_bytes());
+        let heap = 2 * bps as usize;
+        let e = &mut img[heap..heap + 32 * 4];
+        e[0] = 0x85;
+        e[1] = 2;
+        e[4..6].copy_from_slice(&0x20u16.to_le_bytes());
+        e[32] = 0xc0;
+        e[35] = 5;
+        e[32 + 20..32 + 24].copy_from_slice(&3u32.to_le_bytes());
+        e[32 + 24..32 + 32].copy_from_slice(&5u64.to_le_bytes());
+        e[64] = 0xc1;
+        for (i, c) in "HELLO".encode_utf16().enumerate() {
+            e[64 + 2 + i * 2..64 + 4 + i * 2].copy_from_slice(&c.to_le_bytes());
+        }
+        let data = heap + bps as usize;
+        img[data..data + 5].copy_from_slice(b"hello");
+        img
+    }
+
+    #[test]
+    fn exfat_listing() {
+        let data = exfat_image();
+        let mut img = Image::from_bytes(data);
+        let head = img.read(0, 4096).unwrap();
+        let mut x = Exfat::parse(&head).expect("exfat");
+        x.load(&mut img, 0);
+        let root = x.read_chain(&mut img, x.root).unwrap();
+        let mut recs = Vec::new();
+        x.walk(&mut img, &root, String::new(), 0, &mut recs);
+        assert!(recs.iter().any(|r| r.path == "HELLO" && r.size == 5 && r.cluster == 3), "{recs:?}");
+    }
+
     #[test]
     fn mbr_partitions() {
         let mut img = Image::from_bytes(mbr_with_partition());
         let p = partitions(&mut img);
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].start, 2048 * 512);
+    }
+
+    #[test]
+    fn ntfs_filetime() {
+        assert_eq!(filetime(0), "");
+        assert_eq!(filetime(116_444_736_000_000_000 + 864_000_000_000), "1970-01-02 00:00");
     }
 
     #[test]
@@ -769,6 +1144,26 @@ mod ext_tests {
         let lines = super::scan(std::path::Path::new(&p)).expect("scan");
         for line in lines.iter().take(80) {
             println!("{line}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod ntfs_tests {
+    use super::*;
+
+    /// RT_NTFS=/path/to/ntfs.img cargo test -- --ignored ntfs_sample --nocapture
+    #[test]
+    #[ignore]
+    fn ntfs_sample() {
+        let Ok(p) = std::env::var("RT_NTFS") else { return };
+        let mut img = Image::open(std::path::Path::new(&p)).expect("open");
+        let head = img.read(0, 4096).expect("boot");
+        let n = Ntfs::parse(&head).expect("ntfs");
+        let recs = n.records(&mut img, 0, 5000);
+        println!("records={} deleted={}", recs.len(), recs.iter().filter(|r| !r.1.in_use).count());
+        for (path, r) in recs.iter().take(40) {
+            println!("{:<60} size={} dir={} in_use={} rec={} {}", path, r.size, r.is_dir, r.in_use, r.rec_no, r.mtime);
         }
     }
 }
