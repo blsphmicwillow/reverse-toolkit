@@ -404,6 +404,7 @@ enum View {
     Symbolic,
     Cloud,
     Extended(ExtSource),
+    ToolCategories,
     Coverage,
     Updates,
     Settings,
@@ -1646,7 +1647,7 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Symbolic) => return self.run_symbolic(cx),
             "enter" if matches!(self.view, View::Cloud) => return self.start_cloud(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Memory | View::Proc | View::Fuzz | View::Plist | View::WebCheck | View::Sigma | View::CryptoPrim | View::Symbolic | View::Cloud | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Memory | View::Proc | View::Fuzz | View::Plist | View::WebCheck | View::Sigma | View::CryptoPrim | View::Symbolic | View::Cloud | View::ToolCategories | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -1766,6 +1767,12 @@ impl Toolkit {
                     })),
             );
         }
+        let cats_active = matches!(self.view, View::ToolCategories);
+        side = side.child(
+            button("nav-cats", "Tool categories")
+                .bg(rgb(if cats_active { th().surface_hi } else { th().nav }))
+                .on_click(cx.listener(|this, _, _, cx| this.go(View::ToolCategories, cx))),
+        );
         side = side.child(heading("SYSTEM").pt_3());
         for (label, id) in [("Engine coverage", "nav-cov"), ("Check updates", "nav-upd"), ("Settings", "nav-set")] {
             side = side.child(button(id, label).bg(rgb(th().nav)).on_click(cx.listener(move |this, _, _, cx| match id {
@@ -1786,6 +1793,64 @@ impl Toolkit {
             .child(div().text_xs().text_color(rgb(th().dim)).child("Powered by"))
             .child(img(self.logo.clone()).w(px(150.)).h(px(22.)));
         div().id("sidebar").w(px(self.sidebar_width)).h_full().flex_none().bg(rgb(th().bg1)).flex().flex_col().child(clippy_top).child(terminal_top).child(side).child(footer)
+    }
+
+    fn render_tool_categories(&self, cx: &mut Context<Self>) -> AnyElement {
+        use std::collections::BTreeMap;
+        let mut counts: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+        for t in &self.ext_blackarch {
+            counts.entry(t.category.as_str()).or_default().0 += 1;
+        }
+        for t in &self.ext_kali {
+            counts.entry(t.category.as_str()).or_default().1 += 1;
+        }
+        let mut rows = div().flex().flex_col().gap_1();
+        for (i, (group, (ba, kali))) in counts.iter().enumerate() {
+            let g1 = group.to_string();
+            let g2 = group.to_string();
+            rows = rows.child(
+                div()
+                    .id(SharedString::from(format!("tool-cat-{i}")))
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(rgb(th().panel))
+                    .flex()
+                    .gap_3()
+                    .items_center()
+                    .child(div().flex_1().text_color(rgb(th().text)).child(group.to_string()))
+                    .child(div().text_xs().text_color(rgb(th().dim)).child(format!("BlackArch {ba}  Kali {kali}")))
+                    .child(button(SharedString::from(format!("cat-ba-{i}")), "BlackArch").on_click(cx.listener(move |this, _, _, cx| {
+                        this.ext_category = Some(g1.clone());
+                        this.ext_page = 0;
+                        this.ext_mapped_only = false;
+                        this.ext_reference_only = false;
+                        this.go(View::Extended(ExtSource::BlackArch), cx);
+                    })))
+                    .child(button(SharedString::from(format!("cat-kali-{i}")), "Kali").on_click(cx.listener(move |this, _, _, cx| {
+                        this.ext_category = Some(g2.clone());
+                        this.ext_page = 0;
+                        this.ext_mapped_only = false;
+                        this.ext_reference_only = false;
+                        this.go(View::Extended(ExtSource::Kali), cx);
+                    }))),
+            );
+        }
+        div()
+            .id("tool-categories")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().child(self.back(cx)))
+            .child(div().text_lg().child("Tool categories"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child(
+                "Functional groups across the BlackArch and Kali catalogs. Open a group to see its tools, native engine mapping and reference rows.",
+            ))
+            .child(rows)
+            .into_any_element()
     }
 
     fn render_extended(&self, src: ExtSource, cx: &mut Context<Self>) -> AnyElement {
@@ -5547,6 +5612,7 @@ impl Render for Toolkit {
             View::Symbolic => self.render_symbolic(cx),
             View::Cloud => self.render_cloud(cx),
             View::Extended(src) => self.render_extended(*src, cx),
+            View::ToolCategories => self.render_tool_categories(cx),
             View::PortScan => self.render_scan(cx),
             View::WebDisco => self.render_web(cx),
             View::Fingerprint => self.render_fp(cx),

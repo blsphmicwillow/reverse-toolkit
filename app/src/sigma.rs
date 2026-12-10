@@ -16,6 +16,7 @@ pub struct Rule {
     pub aggregation: Option<Aggregation>,
     pub timeframe: u64,
     pub near: Option<(Box<Expr>, Box<Expr>)>,
+    pub ordered: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -130,7 +131,7 @@ pub fn scan(spec: &str) -> Vec<String> {
         if let Some((left, right)) = &rule.near {
             for (ta, tb) in rule.near_pairs(&log.events, left, right) {
                 if near_hits.len() < 200 {
-                    near_hits.push(format!("{:<8} {:<36} {}  <->  {}", rule.level, rule.title.chars().take(36).collect::<String>(), ta, tb));
+                    near_hits.push(format!("{:<8} {:<36} {}  {}  {}", rule.level, rule.title.chars().take(36).collect::<String>(), ta, if rule.ordered { "->" } else { "<->" }, tb));
                 }
                 *by_rule.entry(rule.title.clone()).or_default() += 1;
             }
@@ -307,6 +308,9 @@ impl Rule {
             let Some(ta) = time_secs(&a.time) else { continue };
             for b in rhs.iter().take(300) {
                 let Some(tb) = time_secs(&b.time) else { continue };
+                if self.ordered && ta > tb {
+                    continue;
+                }
                 if (ta - tb).unsigned_abs() <= window {
                     out.push((a.time.clone(), b.time.clone()));
                     if out.len() >= 100 {
@@ -620,11 +624,17 @@ impl Rule {
             }
             selections.insert(name.to_string(), val.clone());
         }
-        let near = condition.split_once(" near ").and_then(|(a, b)| {
+        let (near, ordered) = if let Some((a, b)) = condition.split_once(" sequence ") {
             let l = parse_condition(a, &selections)?;
             let r = parse_condition(b, &selections)?;
-            Some((Box::new(l), Box::new(r)))
-        });
+            (Some((Box::new(l), Box::new(r))), true)
+        } else if let Some((a, b)) = condition.split_once(" near ") {
+            let l = parse_condition(a, &selections)?;
+            let r = parse_condition(b, &selections)?;
+            (Some((Box::new(l), Box::new(r))), false)
+        } else {
+            (None, false)
+        };
         let logsource = v
             .get("logsource")
             .and_then(|l| l.as_mapping())
@@ -637,7 +647,7 @@ impl Rule {
             })
             .unwrap_or_default();
         let expr = if near.is_some() { Expr::False } else { parse_condition(&condition, &selections).unwrap_or(Expr::False) };
-        Some(Rule { title, id, level, description, selections, condition: expr, logsource, aggregation, timeframe, near })
+        Some(Rule { title, id, level, description, selections, condition: expr, logsource, aggregation, timeframe, near, ordered })
     }
 }
 
@@ -853,6 +863,36 @@ detection:
         assert_eq!(pairs.len(), 1);
         b.time = "2026-01-01T00:20:00Z".into();
         assert!(rule.near_pairs(&[a, b], &rule.near.as_ref().unwrap().0, &rule.near.as_ref().unwrap().1).is_empty());
+    }
+
+    #[test]
+    fn ordered_sequence() {
+        let yaml = r#"
+title: A then B
+id: seq-test
+level: high
+detection:
+  sel_a:
+    EventID: 1
+  sel_b:
+    EventID: 2
+  condition: sel_a sequence sel_b
+  timeframe: 5m
+"#;
+        let v: Value = serde_yaml::from_str(yaml).unwrap();
+        let rule = Rule::parse(&v).unwrap();
+        assert!(rule.ordered);
+        let mut a = event();
+        a.id = 1;
+        a.time = "2026-01-01T00:00:00Z".into();
+        let mut b = event();
+        b.id = 2;
+        b.time = "2026-01-01T00:02:00Z".into();
+        let pair = &rule.near.as_ref().unwrap();
+        assert_eq!(rule.near_pairs(&[a.clone(), b.clone()], &pair.0, &pair.1).len(), 1);
+        let mut late_a = a;
+        late_a.time = "2026-01-01T00:04:00Z".into();
+        assert!(rule.near_pairs(&[late_a, b], &pair.0, &pair.1).is_empty());
     }
 
     #[test]

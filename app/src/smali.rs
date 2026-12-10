@@ -489,6 +489,20 @@ fn structure_forward_ifs(lines: Vec<String>) -> Vec<String> {
                         let body = &lines[i + 2..k];
                         let refs = lines.iter().filter(|l| l.contains(&format!("goto {label};"))).count();
                         if k > i + 2 && refs == 1 && clean(body) && lines.get(k + 1) == Some(&format!("{exit}:")) {
+                            // Prefer `for (init; cond; increment)` when the previous statement initializes
+                            // the same register that the last body statement increments.
+                            let init: Option<(&str, &str)> = out.last().and_then(|l: &String| l.strip_suffix(';')).and_then(|l: &str| l.split_once(" = "));
+                            let inc: Option<(&str, &str)> = body.last().and_then(|l: &String| l.strip_suffix(';')).and_then(|l: &str| l.split_once(" = "));
+                            if let (Some((il, _)), Some((sl, _))) = (init, inc) {
+                                if il.trim() == sl.trim() && !il.trim().is_empty() {
+                                    let init_line = out.pop().unwrap_or_default();
+                                    out.push(format!("for ({}; !({cond}); {}) {{", init_line.trim_end_matches(';'), body.last().unwrap().trim_end_matches(';')));
+                                    out.extend(body[..body.len() - 1].iter().map(|l| format!("  {l}")));
+                                    out.push("}".into());
+                                    i = k + 1;
+                                    continue;
+                                }
+                            }
                             out.push(format!("while (!({cond})) {{"));
                             out.extend(body.iter().map(|l| format!("  {l}")));
                             out.push("}".into());
@@ -735,6 +749,24 @@ mod tests {
         assert_eq!(branch_offset("v0, +7"), Some(7));
         assert_eq!(branch_offset("v0, -5"), Some(-5));
         assert_eq!(branch_offset("+7"), Some(7));
+    }
+
+    #[test]
+    fn structures_for() {
+        let lines = vec![
+            "v0 = 0x0;".into(),
+            "label_0000:".into(),
+            "if (v0 >= 10) goto label_0008;".into(),
+            "v1 = v1 + 1;".into(),
+            "v0 = v0 + 1;".into(),
+            "goto label_0000;".into(),
+            "label_0008:".into(),
+            "return;".into(),
+        ];
+        let out = structure_forward_ifs(lines).join("\n");
+        assert!(out.contains("for (v0 = 0x0; !(v0 >= 10); v0 = v0 + 1) {"), "{out}");
+        assert!(out.contains("  v1 = v1 + 1;"), "{out}");
+        assert!(out.contains("label_0008:"), "{out}");
     }
 
     #[test]
