@@ -152,11 +152,15 @@ fn fs_at(img: &mut Image, start: u64, size: u64, lines: &mut Vec<String>, idx: u
         ));
         let mut recs = Vec::new();
         ext.walk(img, start, 2, "", 0, &mut recs);
-        lines.push(format!("{prefix} {} entries", recs.len()));
+        let deleted = ext.deleted_inodes(img, start, 200);
+        lines.push(format!("{prefix} {} entries ({} deleted directory entries, {} unlinked inodes)", recs.len(), recs.iter().filter(|r| r.deleted).count(), deleted.len()));
         for r in recs.iter().take(300) {
             lines.push(format!("{prefix}   {:<1} {:<52} {:>10}  ino {:>7}  {}", if r.dir { "D" } else { "F" }, r.path, r.size, r.cluster, r.mtime));
         }
-        let mut timeline: Vec<&Rec> = recs.iter().filter(|r| !r.mtime.is_empty()).collect();
+        for r in deleted.iter().take(80) {
+            lines.push(format!("{prefix}   [deleted] {:<46} {:>10}  {}", r.path, r.size, r.mtime));
+        }
+        let mut timeline: Vec<&Rec> = recs.iter().chain(deleted.iter()).filter(|r| !r.mtime.is_empty()).collect();
         timeline.sort_by(|a, b| b.mtime.cmp(&a.mtime));
         if !timeline.is_empty() {
             lines.push(format!("{prefix} Timeline (newest first)"));
@@ -502,6 +506,9 @@ mod tests {
 
 struct Ext {
     bs: u64,
+    inodes_count: u32,
+    blocks_count: u32,
+    blocks_per_group: u32,
     inodes_per_group: u32,
     inode_size: u64,
     first_data_block: u32,
@@ -512,6 +519,8 @@ struct Inode {
     mode: u16,
     size: u64,
     mtime: u32,
+    dtime: u32,
+    links: u16,
     flags: u32,
     block: Vec<u8>,
 }
@@ -524,12 +533,15 @@ impl Ext {
         }
         let log = u32le(sb, 24).min(6);
         let bs = 1024u64 << log;
+        let inodes_count = u32le(sb, 0);
+        let blocks_count = u32le(sb, 4);
+        let blocks_per_group = u32le(sb, 32).max(1);
         let inodes_per_group = u32le(sb, 40).max(1);
         let rev = u32le(sb, 76);
         let inode_size = if rev >= 1 { u16le(sb, 88).max(128) as u64 } else { 128 };
         let first_data_block = u32le(sb, 20);
         let label = String::from_utf8_lossy(sb.get(120..136).unwrap_or(&[])).trim_end_matches('\0').trim().to_string();
-        Some(Ext { bs, inodes_per_group, inode_size, first_data_block, label })
+        Some(Ext { bs, inodes_count, blocks_count, blocks_per_group, inodes_per_group, inode_size, first_data_block, label })
     }
 
     fn gd_off(&self) -> u64 {
@@ -550,9 +562,11 @@ impl Ext {
         let size_lo = u32le(&raw, 4) as u64;
         let size_hi = if mode & 0xf000 == 0x8000 { u32le(&raw, 108) as u64 } else { 0 };
         let mtime = u32le(&raw, 16);
+        let dtime = u32le(&raw, 20);
+        let links = u16le(&raw, 26);
         let flags = u32le(&raw, 32);
         let block = raw.get(40..100)?.to_vec();
-        Some(Inode { mode, size: size_lo | (size_hi << 32), mtime, flags, block })
+        Some(Inode { mode, size: size_lo | (size_hi << 32), mtime, dtime, links, flags, block })
     }
 
     fn blocks(&self, img: &mut Image, start: u64, node: &Inode) -> Vec<u64> {
@@ -619,6 +633,52 @@ impl Ext {
         }
     }
 
+    fn deleted_inodes(&self, img: &mut Image, start: u64, max: usize) -> Vec<Rec> {
+        let mut out = Vec::new();
+        let groups = ((self.inodes_count + self.inodes_per_group - 1) / self.inodes_per_group).min(64);
+        for g in 0..groups {
+            if out.len() >= max {
+                break;
+            }
+            let Some(gd) = img.read(start + self.gd_off() + g as u64 * 32, 32) else { break };
+            let table = u32le(&gd, 8) as u64;
+            let count = self.inodes_per_group.min(4096);
+            for idx in 0..count {
+                if out.len() >= max {
+                    break;
+                }
+                let ino = g * self.inodes_per_group + idx + 1;
+                let off = start + table * self.bs + idx as u64 * self.inode_size;
+                let Some(raw) = img.read(off, self.inode_size as usize) else { continue };
+                let mode = u16le(&raw, 0);
+                if mode == 0 {
+                    continue;
+                }
+                let dtime = u32le(&raw, 20);
+                if dtime == 0 {
+                    continue;
+                }
+                let ftype = mode & 0xf000;
+                if !matches!(ftype, 0x8000 | 0x4000 | 0xa000) {
+                    continue;
+                }
+                let size = u32le(&raw, 4) as u64 | ((u32le(&raw, 108) as u64) << 32);
+                if size > self.blocks_count as u64 * self.bs {
+                    continue;
+                }
+                out.push(Rec {
+                    path: format!("inode {ino} mode {mode:#06x}"),
+                    size: size.min(u32::MAX as u64) as u32,
+                    cluster: ino,
+                    dir: mode & 0xf000 == 0x4000,
+                    deleted: true,
+                    mtime: unix_time(u32le(&raw, 16)),
+                });
+            }
+        }
+        out
+    }
+
     fn walk(&self, img: &mut Image, start: u64, ino: u32, path: &str, depth: usize, out: &mut Vec<Rec>) {
         if depth > 4 || out.len() > 800 {
             return;
@@ -638,18 +698,27 @@ impl Ext {
                 if rec_len < 8 || p + rec_len > data.len() {
                     break;
                 }
-                if child != 0 && name_len > 0 && name_len <= rec_len.saturating_sub(8) {
+                if name_len > 0 && name_len <= rec_len.saturating_sub(8) {
                     let name = String::from_utf8_lossy(&data[p + 8..p + 8 + name_len]).into_owned();
-                    if name != "." && name != ".." {
+                    if name != "." && name != ".." && !name.is_empty() {
                         let full = if path.is_empty() { name.clone() } else { format!("{path}/{name}") };
-                        if let Some(cn) = self.inode(img, start, child) {
+                        if child == 0 {
+                            out.push(Rec {
+                                path: format!("[deleted] {full}"),
+                                size: 0,
+                                cluster: 0,
+                                dir: false,
+                                deleted: true,
+                                mtime: String::new(),
+                            });
+                        } else if let Some(cn) = self.inode(img, start, child) {
                             let is_dir = cn.mode & 0xf000 == 0x4000;
                             out.push(Rec {
                                 path: full.clone(),
                                 size: cn.size.min(u32::MAX as u64) as u32,
                                 cluster: child,
                                 dir: is_dir,
-                                deleted: false,
+                                deleted: cn.links == 0 || cn.dtime != 0,
                                 mtime: unix_time(cn.mtime),
                             });
                             if is_dir {
