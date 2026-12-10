@@ -307,8 +307,9 @@ pub fn live_aws() -> Vec<String> {
         Ok(xml) => {
             let users = xml_tag_items(xml_section(&xml, "Users"), "member");
             let mut no_mfa = 0usize;
-            lines.push(format!("  users {} (MFA checked for the first 10)", users.len()));
-            for user in users.iter().take(10) {
+            lines.push(format!("  users {} (MFA and key age checked for the first 5)", users.len()));
+            let today = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64 / 86_400).unwrap_or(0);
+            for user in users.iter().take(5) {
                 let name = tag(user, "UserName").unwrap_or_default();
                 if name.is_empty() {
                     continue;
@@ -326,6 +327,22 @@ pub fn live_aws() -> Vec<String> {
                         }
                     }
                     Err(_) => lines.push(format!("  {name:<40} MFA check failed")),
+                }
+                let body = format!("Action=ListAccessKeys&Version=2010-05-08&UserName={}", pe(&name));
+                let (auth, headers) = sigv4("POST", "iam.amazonaws.com", "/", "", "iam", "us-east-1", &body, &key, &secret, token.as_deref(), &amz_date, &date_stamp);
+                if let Ok(x) = signed_call("POST", "https://iam.amazonaws.com/", &headers, &auth, Some(&body)) {
+                    for key in xml_tag_items(xml_section(&x, "AccessKeyMetadata"), "member").iter().take(10) {
+                        if tag(key, "Status").as_deref() != Some("Active") {
+                            continue;
+                        }
+                        let id = tag(key, "AccessKeyId").unwrap_or_default();
+                        let created = tag(key, "CreateDate").unwrap_or_default();
+                        if let Some(days) = iso_days(&created).map(|d| today - d) {
+                            if days > 365 {
+                                lines.push(format!("  {} {name:<30} key {id} active for {days} days", if days > 730 { "HIGH" } else { "MED " }));
+                            }
+                        }
+                    }
                 }
             }
             if no_mfa == 0 && !users.is_empty() {
@@ -420,6 +437,22 @@ pub fn live_azure() -> Vec<String> {
     lines.push(String::new());
     lines.push("Read-only: token exchange and subscription listing. Secrets and tokens are never printed.".into());
     lines
+}
+
+fn iso_days(s: &str) -> Option<i64> {
+    let y: i64 = s.get(0..4)?.parse().ok()?;
+    let m: i64 = s.get(5..7)?.parse().ok()?;
+    let d: i64 = s.get(8..10)?.parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y = y - i64::from(m <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
 }
 
 fn azure_port_sensitive(port: &str) -> bool {
@@ -990,6 +1023,13 @@ mod tests {
         assert!(c1.contains("HIGH") && c1.contains("22") && c1.contains("sensitive"), "{c1}");
         let c2 = sg_comment(&g[1]);
         assert!(c2.contains("3306"));
+    }
+
+    #[test]
+    fn key_age_dates() {
+        assert_eq!(iso_days("1970-01-01"), Some(0));
+        assert_eq!(iso_days("2026-12-10"), Some(20_797));
+        assert!(iso_days("not-a-date").is_none());
     }
 
     #[test]

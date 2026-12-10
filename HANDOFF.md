@@ -135,7 +135,8 @@ env RUSTUP_TOOLCHAIN=stable \
 - Cloud posture: offline AWS/GCP/Azure/Kubernetes/Docker credential and config audit plus a
   project key-material scan with redaction. Live AWS STS GetCallerIdentity and S3 ListBuckets
   use native SigV4, with S3 public-access-block and default-encryption posture, IAM password
-  policy, IAM users/MFA posture and EC2 security groups open to the internet. Azure client-credentials token exchange,
+  policy, IAM users/MFA posture, active access-key age and EC2 security groups open to the
+  internet. Azure client-credentials token exchange,
   subscription listing, NSG internet exposure and storage account settings are live. GCP
   authorized_user ADC uses the refresh-token flow for live project listing, and service_account
   ADC uses a native RS256 JWT (`app/src/cloud.rs`). API tokens and keys are never printed.
