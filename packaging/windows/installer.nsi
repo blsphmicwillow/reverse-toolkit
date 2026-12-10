@@ -14,7 +14,7 @@ Unicode true
   !define ICON "..\..\app\assets\icon.ico"
 !endif
 !ifndef PRODUCT_VERSION
-  !define PRODUCT_VERSION "1.1.1"
+  !define PRODUCT_VERSION "1.1.2"
 !endif
 
 Name "Reverse Toolkit"
