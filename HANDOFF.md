@@ -155,8 +155,9 @@ while doing the BlackArch/Kali wave.
 - Generated `app/catalog-blackarch.txt` (2,863 tools) and `app/catalog-kali.txt` (358 packages)
   from the live indexes. The parser is `catalog::parse_extended`.
 - Sidebar `EXTENDED` entries open a paged view (80 rows per page) with search, top-category
-  chips, a mapped-only toggle and family-level engine mapping. Base catalog tests remain at 148
-  tools.
+  chips, mapped-only and reference-only toggles, and family-level engine mapping. The Engine
+  coverage view reports mapped/total and per-family counts for both catalogs. Base catalog tests
+  remain at 148 tools.
 - Mapping is category/name heuristics (`catalog::engine_for_ext`), not a byte-for-byte port of
   every upstream tool. The UI says "mapped: <family>" and "reference" rather than claiming
   full parity.

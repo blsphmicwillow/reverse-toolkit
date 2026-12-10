@@ -194,6 +194,33 @@ pub fn parse_extended(text: &str) -> Vec<ExtTool> {
     out
 }
 
+pub struct ExtStats {
+    pub total: usize,
+    pub mapped: usize,
+    pub by_engine: Vec<(String, usize)>,
+    pub by_category: Vec<(String, usize, usize)>,
+}
+
+pub fn ext_stats(tools: &[ExtTool]) -> ExtStats {
+    let mut by_engine: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut by_category: std::collections::BTreeMap<String, (usize, usize)> = std::collections::BTreeMap::new();
+    let mut mapped = 0usize;
+    for t in tools {
+        let e = by_category.entry(t.category.clone()).or_default();
+        e.1 += 1;
+        if let Some(engine) = t.tool.engine {
+            mapped += 1;
+            e.0 += 1;
+            *by_engine.entry(engine.label().to_string()).or_default() += 1;
+        }
+    }
+    let mut by_engine: Vec<(String, usize)> = by_engine.into_iter().collect();
+    by_engine.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let mut by_category: Vec<(String, usize, usize)> = by_category.into_iter().map(|(k, (m, n))| (k, m, n)).collect();
+    by_category.sort_by_key(|(_, _, n)| std::cmp::Reverse(*n));
+    ExtStats { total: tools.len(), mapped, by_engine, by_category }
+}
+
 /// Family-level mapping for the extended catalogs. This is a category/keyword classifier, not a
 /// claim that the upstream tool was ported function for function.
 pub fn engine_for_ext(cat: &str, name: &str, desc: &str) -> Option<Engine> {
@@ -378,5 +405,8 @@ mod tests {
         assert!(kali.len() > 300, "kali {}", kali.len());
         assert!(ba.iter().filter(|t| t.tool.engine.is_some()).count() > 1000, "mapped blackarch");
         assert!(kali.iter().filter(|t| t.tool.engine.is_some()).count() > 100, "mapped kali");
+        let s = ext_stats(&ba);
+        assert!(s.mapped > 1000 && s.total > 2800);
+        assert!(s.by_engine.iter().any(|(name, _)| name.contains("Functions")));
     }
 }

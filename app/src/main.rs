@@ -369,6 +369,7 @@ struct Toolkit {
     ext_page: usize,
     ext_category: Option<String>,
     ext_mapped_only: bool,
+    ext_reference_only: bool,
     selected: Option<usize>,
     query: String,
     focus: FocusHandle,
@@ -608,6 +609,7 @@ impl Toolkit {
             ext_page: 0,
             ext_category: None,
             ext_mapped_only: false,
+            ext_reference_only: false,
             selected: None,
             query: String::new(),
             focus: cx.focus_handle(),
@@ -1628,6 +1630,7 @@ impl Toolkit {
                         this.ext_page = 0;
                         this.ext_category = None;
                         this.ext_mapped_only = false;
+                        this.ext_reference_only = false;
                         this.go(View::Extended(src), cx);
                     })),
             );
@@ -1671,6 +1674,7 @@ impl Toolkit {
             .filter(|t| q.is_empty() || t.tool.name.to_lowercase().contains(&q) || t.tool.desc.to_lowercase().contains(&q) || t.category.to_lowercase().contains(&q))
             .filter(|t| self.ext_category.as_ref().map_or(true, |c| &t.category == c))
             .filter(|t| !self.ext_mapped_only || t.tool.engine.is_some())
+            .filter(|t| !self.ext_reference_only || t.tool.engine.is_none())
             .collect();
         let per = 80usize;
         let pages = (hits.len() + per - 1) / per;
@@ -1766,6 +1770,17 @@ impl Toolkit {
                         }
                         chips = chips.child(button("ext-mapped", "Mapped only").when(self.ext_mapped_only, |d| d.bg(rgb(th().good_bg))).on_click(cx.listener(|this, _, _, cx| {
                             this.ext_mapped_only = !this.ext_mapped_only;
+                            if this.ext_mapped_only {
+                                this.ext_reference_only = false;
+                            }
+                            this.ext_page = 0;
+                            cx.notify();
+                        })));
+                        chips = chips.child(button("ext-ref", "Reference only").when(self.ext_reference_only, |d| d.bg(rgb(th().good_bg))).on_click(cx.listener(|this, _, _, cx| {
+                            this.ext_reference_only = !this.ext_reference_only;
+                            if this.ext_reference_only {
+                                this.ext_mapped_only = false;
+                            }
                             this.ext_page = 0;
                             cx.notify();
                         })));
@@ -3709,6 +3724,16 @@ impl Toolkit {
             pane = pane
                 .child(heading(format!("{}  {}/{} native", cat.name.to_uppercase(), native, cat.tools.len())))
                 .child(mono_block(lines));
+        }
+        pane = pane.child(heading("EXTENDED CATALOG COVERAGE"));
+        for (title, tools) in [("BlackArch", &self.ext_blackarch), ("Kali", &self.ext_kali)] {
+            let st = catalog::ext_stats(tools);
+            let pct = if st.total == 0 { 0.0 } else { st.mapped as f64 * 100.0 / st.total as f64 };
+            let mut lines = vec![format!("{title}: {}/{} mapped ({pct:.1}%)", st.mapped, st.total)];
+            for (engine, n) in st.by_engine.iter().take(20) {
+                lines.push(format!("  {n:>5}  {engine}"));
+            }
+            pane = pane.child(mono_block(lines));
         }
         pane.into_any_element()
     }
