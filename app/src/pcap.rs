@@ -18,6 +18,7 @@ pub struct Capture {
     pub icmp: Vec<String>,   // ICMP / ICMPv6 and ARP events
     pub arp: Vec<String>,    // ARP observations and spoof alerts
     pub tls: Vec<String>,    // certificates extracted from ServerHello/Certificate records
+    pub flows: Vec<String>,  // Zeek-style connection log: time, duration, packets, bytes each way
     pub total: usize,
 }
 
@@ -384,7 +385,21 @@ const LINK_ETHERNET: u32 = 1;
 const LINK_RAW: u32 = 101;
 const LINK_LINUX_SLL: u32 = 113;
 
-type Decoded = (String, Option<String>, Option<String>); // summary, conversation key, app event
+struct FlowMeta {
+    src: String,
+    dst: String,
+    proto: String,
+    forward: bool,
+    bytes: usize,
+    tcp_flags: u8,
+}
+
+struct Decoded {
+    summary: String,
+    key: Option<String>,
+    app: Option<String>,
+    flow: Option<FlowMeta>,
+}
 
 /// Decode one link-layer frame into a one-line summary, a conversation key and an app event.
 fn decode(link: u32, f: &[u8]) -> Decoded {
@@ -393,7 +408,7 @@ fn decode(link: u32, f: &[u8]) -> Decoded {
         LINK_ETHERNET if f.len() >= 14 => (u16::from_be_bytes([f[12], f[13]]), &f[14..]),
         LINK_LINUX_SLL if f.len() >= 16 => (u16::from_be_bytes([f[14], f[15]]), &f[16..]),
         LINK_RAW if !f.is_empty() => (if f[0] >> 4 == 6 { 0x86dd } else { 0x0800 }, f),
-        _ => return (format!("{} bytes (unsupported link)", f.len()), None, None),
+        _ => return Decoded { summary: format!("{} bytes (unsupported link)", f.len()), key: None, app: None, flow: None },
     };
     match ethertype {
         0x0800 if ip.len() >= 20 => {
@@ -409,8 +424,8 @@ fn decode(link: u32, f: &[u8]) -> Decoded {
             let (src, dst) = (ipv6(&ip[8..24]), ipv6(&ip[24..40]));
             l4(proto, src, dst, ip.get(40..).unwrap_or(&[]), ip.len())
         }
-        0x0806 => ("ARP".to_string(), None, None),
-        t => (format!("ethertype {t:#06x}, {} bytes", ip.len()), None, None),
+        0x0806 => Decoded { summary: "ARP".to_string(), key: None, app: None, flow: None },
+        t => Decoded { summary: format!("ethertype {t:#06x}, {} bytes", ip.len()), key: None, app: None, flow: None },
     }
 }
 
@@ -420,7 +435,16 @@ fn l4(proto: u8, src: String, dst: String, l4: &[u8], iplen: usize) -> Decoded {
         17 if l4.len() >= 4 => ("UDP", Some(u16::from_be_bytes([l4[0], l4[1]])), Some(u16::from_be_bytes([l4[2], l4[3]]))),
         1 => ("ICMP", None, None),
         58 => ("ICMPv6", None, None),
-        p => return (format!("{src} -> {dst}  IP proto {p}  {iplen} B"), Some(format!("{src} <-> {dst}  proto {p}")), None),
+        p => {
+            let forward = src <= dst;
+            let (lo, hi) = if forward { (src.clone(), dst.clone()) } else { (dst.clone(), src.clone()) };
+            return Decoded {
+                summary: format!("{src} -> {dst}  IP proto {p}  {iplen} B"),
+                key: Some(format!("{lo} <-> {hi}  proto {p}")),
+                app: None,
+                flow: Some(FlowMeta { src, dst, proto: format!("IP {p}"), forward, bytes: iplen, tcp_flags: 0 }),
+            };
+        }
     };
     match (sp, dp) {
         (Some(sp), Some(dp)) => {
@@ -435,9 +459,30 @@ fn l4(proto: u8, src: String, dst: String, l4: &[u8], iplen: usize) -> Decoded {
             };
             let app = app_layer(proto, sp, dp, payload);
             let tail = app.as_deref().map(|a| format!("  | {a}")).unwrap_or_default();
-            (format!("{src}:{sp} -> {dst}:{dp}  {name}{flags}  {iplen} B{tail}"), Some(key), app)
+            Decoded {
+                summary: format!("{src}:{sp} -> {dst}:{dp}  {name}{flags}  {iplen} B{tail}"),
+                key: Some(key),
+                app,
+                flow: Some(FlowMeta {
+                    src: format!("{src}:{sp}"),
+                    dst: format!("{dst}:{dp}"),
+                    proto: name.to_string(),
+                    forward: a <= b,
+                    bytes: iplen,
+                    tcp_flags: if proto == 6 && l4.len() >= 14 { l4[13] } else { 0 },
+                }),
+            }
         }
-        _ => (format!("{src} -> {dst}  {name}  {iplen} B"), Some(format!("{src} <-> {dst}  {name}")), None),
+        _ => {
+            let forward = src <= dst;
+            let (lo, hi) = if forward { (src.clone(), dst.clone()) } else { (dst.clone(), src.clone()) };
+            Decoded {
+                summary: format!("{src} -> {dst}  {name}  {iplen} B"),
+                key: Some(format!("{lo} <-> {hi}  {name}")),
+                app: None,
+                flow: Some(FlowMeta { src, dst, proto: name.to_string(), forward, bytes: iplen, tcp_flags: 0 }),
+            }
+        }
     }
 }
 
@@ -461,8 +506,8 @@ fn link_name(link: u32) -> &'static str {
     }
 }
 
-/// (link type, frame) for every packet in a classic pcap.
-fn classic_frames(data: &[u8]) -> (u32, Vec<(u32, &[u8])>) {
+/// (link type, frame, timestamp seconds) for every packet in a classic pcap.
+fn classic_frames(data: &[u8]) -> (u32, Vec<(u32, &[u8], Option<f64>)>) {
     let be = matches!(data[..4], [0xa1, 0xb2, 0xc3, 0xd4] | [0xa1, 0xb2, 0x3c, 0x4d]);
     let r = Rdr { d: data, be };
     let link = r.u32(20);
@@ -471,7 +516,8 @@ fn classic_frames(data: &[u8]) -> (u32, Vec<(u32, &[u8])>) {
     while off + 16 <= data.len() {
         let start = off + 16;
         let Some(end) = start.checked_add(r.u32(off + 8) as usize).filter(|&e| e <= data.len()) else { break };
-        frames.push((link, &data[start..end]));
+        let ts = Some(r.u32(off) as f64 + r.u32(off + 4) as f64 / 1_000_000.0);
+        frames.push((link, &data[start..end], ts));
         off = end;
     }
     (link, frames)
@@ -479,7 +525,7 @@ fn classic_frames(data: &[u8]) -> (u32, Vec<(u32, &[u8])>) {
 
 /// (first link type, frame) for every packet in a pcapng: SHB sets byte order, IDBs set the
 /// link type per interface, EPB/SPB carry packets.
-fn pcapng_frames(data: &[u8]) -> (u32, Vec<(u32, &[u8])>) {
+fn pcapng_frames(data: &[u8]) -> (u32, Vec<(u32, &[u8], Option<f64>)>) {
     let mut frames = Vec::new();
     let mut links: Vec<u32> = Vec::new();
     let mut be = false;
@@ -499,15 +545,29 @@ fn pcapng_frames(data: &[u8]) -> (u32, Vec<(u32, &[u8])>) {
                 let iface = rd(be, off + 8).unwrap_or(0) as usize;
                 let cap = rd(be, off + 20).unwrap_or(0) as usize;
                 if let Some(f) = body.get(20..20 + cap) {
-                    frames.push((links.get(iface).copied().unwrap_or(LINK_ETHERNET), f));
+                    let ts = match (rd(be, off + 12), rd(be, off + 16)) {
+                        (Some(hi), Some(lo)) => Some((((hi as u64) << 32) | lo as u64) as f64 / 1_000_000.0),
+                        _ => None,
+                    };
+                    frames.push((links.get(iface).copied().unwrap_or(LINK_ETHERNET), f, ts));
                 }
             }
-            3 if body.len() >= 4 => frames.push((links.first().copied().unwrap_or(LINK_ETHERNET), &body[4..])),
+            3 if body.len() >= 4 => frames.push((links.first().copied().unwrap_or(LINK_ETHERNET), &body[4..], None)),
             _ => {}
         }
         off += len;
     }
     (links.first().copied().unwrap_or(LINK_ETHERNET), frames)
+}
+
+struct FlowAgg {
+    first: Option<f64>,
+    last: Option<f64>,
+    pkts: usize,
+    ab: usize,
+    ba: usize,
+    flags: u8,
+    proto: String,
 }
 
 pub fn parse(data: &[u8], max_packets: usize) -> Result<Capture, String> {
@@ -531,8 +591,24 @@ pub fn parse(data: &[u8], max_packets: usize) -> Result<Capture, String> {
     let mut tls_streams: HashMap<String, Vec<u8>> = HashMap::new();
     let mut tls: Vec<String> = Vec::new();
     let mut seen_tls: HashSet<String> = HashSet::new();
-    for (i, (lt, f)) in frames.iter().enumerate() {
-        let (summary, key, event) = decode(*lt, f);
+    let mut flow_map: HashMap<String, FlowAgg> = HashMap::new();
+    for (i, (lt, f, ts)) in frames.iter().enumerate() {
+        let Decoded { summary, key, app: event, flow } = decode(*lt, f);
+        if let (Some(k), Some(m)) = (&key, &flow) {
+            let e = flow_map.entry(k.clone()).or_insert_with(|| FlowAgg { first: *ts, last: *ts, pkts: 0, ab: 0, ba: 0, flags: 0, proto: m.proto.clone() });
+            if let Some(t) = ts {
+                e.first = Some(e.first.map_or(*t, |v| v.min(*t)));
+                e.last = Some(e.last.map_or(*t, |v| v.max(*t)));
+            }
+            e.pkts += 1;
+            if m.forward {
+                e.ab += m.bytes;
+            } else {
+                e.ba += m.bytes;
+            }
+            e.flags |= m.tcp_flags;
+            e.proto = m.proto.clone();
+        }
         if let Some(k) = key {
             let e = convs.entry(k).or_insert((0, 0));
             e.0 += 1;
@@ -613,10 +689,30 @@ pub fn parse(data: &[u8], max_packets: usize) -> Result<Capture, String> {
             }
         }
     }
+    let mut flow_vec: Vec<(String, FlowAgg)> = flow_map.into_iter().collect();
+    flow_vec.sort_by(|a, b| (b.1.ab + b.1.ba).cmp(&(a.1.ab + a.1.ba)));
+    let flows = flow_vec.into_iter().take(200).map(|(k, f)| {
+        let dur = match (f.first, f.last) {
+            (Some(a), Some(b)) => (b - a).max(0.0),
+            _ => 0.0,
+        };
+        let start = f.first.unwrap_or(0.0);
+        let mut state = String::new();
+        for (bit, name) in [(0x02u8, "SYN"), (0x10, "ACK"), (0x01, "FIN"), (0x04, "RST"), (0x08, "PSH"), (0x20, "URG")] {
+            if f.flags & bit != 0 {
+                state.push_str(name);
+                state.push(',');
+            }
+        }
+        if state.ends_with(',') {
+            state.pop();
+        }
+        format!("{start:>14.3}  {dur:>7.3}s  {k:<52} {:>5} pkts  {:>8} B -> {:>8} B  {}{}{}", f.pkts, f.ab, f.ba, f.proto, if state.is_empty() { "" } else { "  " }, state)
+    }).collect();
     let mut convs: Vec<(String, (usize, usize))> = convs.into_iter().collect();
     convs.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
     let convs = convs.into_iter().take(200).map(|(k, (n, bytes))| format!("{k}   {n} pkts  {bytes} B")).collect();
-    Ok(Capture { link: link_name(link), packets, convs, app, alerts, http, icmp, arp, tls, total: frames.len() })
+    Ok(Capture { link: link_name(link), packets, convs, app, alerts, http, icmp, arp, tls, flows, total: frames.len() })
 }
 
 #[cfg(test)]
@@ -658,6 +754,9 @@ mod tests {
         assert_eq!(cap.total, 1);
         assert!(cap.packets[0].summary.contains("10.0.0.1:8080 -> 10.0.0.2:80"));
         assert!(cap.packets[0].summary.contains("TCP") && cap.packets[0].summary.contains("SYN"));
+        assert_eq!(cap.flows.len(), 1);
+        assert!(cap.flows[0].contains("SYN"), "{}", cap.flows[0]);
+        assert!(cap.flows[0].contains("1 pkts"), "{}", cap.flows[0]);
         assert_eq!(cap.convs.len(), 1);
     }
 

@@ -101,7 +101,7 @@ struct Builtin {
 }
 
 const BUILTINS: &[Builtin] = &[
-    Builtin { name: "Analyze file", desc: "Static analysis: overview, functions, call graph, disassembly, emulator, symbolic paths, strings, detect, carve, YARA, secrets, packets, archives, .NET IL, event logs.", group: "Analysis", key: "analyze" },
+    Builtin { name: "Analyze file", desc: "Static analysis: overview, functions, call graph, disassembly, emulator, symbolic paths, strings, detect, carve, YARA, secrets, packets and flow logs, archives, .NET IL, event logs.", group: "Analysis", key: "analyze" },
     Builtin { name: "CyberChef", desc: "Live encoding and decoding recipe with Magic and single-byte XOR brute-force.", group: "Encoding and crypto", key: "chef" },
     Builtin { name: "Crack hash", desc: "Dictionary and incremental cracking for MD5, SHA-1, SHA-256 and NTLM.", group: "Encoding and crypto", key: "crack" },
     Builtin { name: "RSA crypto", desc: "Weak-key attacks: factorisation, small exponent, common modulus, plaintext recovery.", group: "Encoding and crypto", key: "crypto" },
@@ -2562,6 +2562,8 @@ impl Toolkit {
                     .child(heading(format!("ICMP / DHCP / ARP ({})", cap.icmp.len())))
                     .child(mono_block(if cap.icmp.is_empty() { vec!["(none)".into()] } else { capped(&cap.icmp) }))
                     .when(!cap.arp.is_empty(), |d| d.child(heading(format!("ARP observations ({})", cap.arp.len()))).child(mono_block(capped(&cap.arp))))
+                    .child(heading(format!("Flow log: time, duration, packets, bytes A -> B ({})", cap.flows.len())))
+                    .child(mono_block(if cap.flows.is_empty() { vec!["(no timed flows in this capture)".into()] } else { capped(&cap.flows) }))
                     .child(heading(format!("Conversations ({})", cap.convs.len())))
                     .child(mono_block(capped(&cap.convs)))
                     .child(heading("Packets"))

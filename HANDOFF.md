@@ -107,9 +107,9 @@ env RUSTUP_TOOLCHAIN=stable \
   data-dependent branches, and solves for stack argument bytes. It stops at syscalls, symbolic
   addresses, calls outside the code blob, vectors and unsupported opcodes, with step, path and
   time budgets.
-- Pcap depth: TCP payloads and stream previews, HTTP detail, ICMP/DHCP/ARP and a small
-  Suricata-style alert set and TLS certificate extraction from handshake streams
-  (`app/src/pcap.rs`).
+- Pcap depth: TCP payloads and stream previews, HTTP detail, ICMP/DHCP/ARP, a Suricata-style
+  alert set, TLS certificate extraction from handshake streams, and a timed flow log with
+  duration, per-direction bytes and TCP flags (`app/src/pcap.rs`).
 - Nmap-style service detection: SSH/HTTP/SMTP/FTP/MySQL/Redis/VNC/Memcached version parser plus
   active EHLO/PING/version probes (`app/src/portscan.rs`).
 - Payload encoders: XOR, base64, C/Python/PowerShell delivery formats on the exploit kit
@@ -145,8 +145,8 @@ push, update this file.
    and Ed25519. Certificate CSR generation remains a follow-up.
 10. DONE: SAT-backed bit-vector solver and a bounded x86/x64 symbolic executor with a Symbolic
     analysis tab. Taint tracking remains a follow-up.
-11. DONE: TCP payload/stream summaries, HTTP detail, ICMP/ARP/DHCP and payload alerts. Next add
-    TLS certificate extraction and flow logs.
+11. DONE: TCP payload/stream summaries, HTTP detail, ICMP/ARP/DHCP, payload alerts, TLS
+    certificate extraction and timed flow logs.
 12. DONE: service version detection and active probes. Next add OS/TTL hints.
 13. DONE: XOR/base64 encoders and C/Python/PowerShell delivery formats. Next add staged
     payload assembly.
