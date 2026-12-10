@@ -486,6 +486,55 @@ fn method_parts(target: &str) -> (String, String, String) {
     (class_to_java(cls), name, ret)
 }
 
+/// Method-level cross references from the decoded Smali: top callees and their callers.
+pub fn xrefs(methods: &[SmaliMethod], max: usize) -> Vec<String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut callees: BTreeMap<String, usize> = BTreeMap::new();
+    let mut callers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for m in methods {
+        let caller = format!("{}->{}{}", m.class, m.name, m.proto);
+        for line in &m.lines {
+            if !line.contains("invoke-") {
+                continue;
+            }
+            let Some((_, target)) = line.split_once("}, ") else { continue };
+            let target = target.split_whitespace().next().unwrap_or("").trim();
+            if target.is_empty() || target.starts_with('#') {
+                continue;
+            }
+            *callees.entry(target.to_string()).or_default() += 1;
+            callers.entry(target.to_string()).or_default().insert(caller.clone());
+        }
+    }
+    let mut rows: Vec<(String, usize, usize)> = callees.into_iter().map(|(k, n)| {
+        let c = callers.get(&k).map(|s| s.len()).unwrap_or(0);
+        (k, n, c)
+    }).collect();
+    rows.sort_by_key(|(_, calls, callers)| (std::cmp::Reverse(*calls), std::cmp::Reverse(*callers)));
+    let mut out = vec![format!("{:<58} {:>6} {:>8}", "callee", "calls", "callers")];
+    for (target, calls, callers) in rows.iter().take(max) {
+        out.push(format!("{:<58} {calls:>6} {callers:>8}", target.chars().take(58).collect::<String>()));
+    }
+    out.push(String::new());
+    out.push("Top callee caller detail".into());
+    let mut shown = 0usize;
+    for (target, _, _) in rows.iter().take(12) {
+        if let Some(set) = callers.get(target) {
+            if !set.is_empty() {
+                out.push(format!("  {target}"));
+                for c in set.iter().take(6) {
+                    out.push(format!("    <- {c}"));
+                }
+                shown += 1;
+            }
+        }
+    }
+    if shown == 0 {
+        out.push("  (no call sites)".into());
+    }
+    out
+}
+
 fn class_to_java(desc: &str) -> String {
     let s = desc.trim_start_matches('L').trim_end_matches(';').replace('/', ".");
     s.strip_prefix("java.lang.").unwrap_or(&s).to_string()
@@ -577,6 +626,14 @@ mod tests {
         let (ret, params) = proto_java("(Landroid/content/Context;, Landroid/util/AttributeSet;)V");
         assert_eq!(ret, "void");
         assert_eq!(params.len(), 2, "{params:?}");
+    }
+
+    #[test]
+    fn method_xrefs() {
+        let caller = SmaliMethod { class: "Lcom/example/Main;".into(), name: "run".into(), proto: "()V".into(), access: 0, registers: 2, ins: 1, outs: 1, code_size: 4, lines: vec!["0000: invoke-virtual {v0}, Lcom/example/Worker;->work()V".into()] };
+        let out = xrefs(&[caller], 10).join("\n");
+        assert!(out.contains("Lcom/example/Worker;->work()V"), "{out}");
+        assert!(out.contains("<- Lcom/example/Main;->run()V"), "{out}");
     }
 
     #[test]

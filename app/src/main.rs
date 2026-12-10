@@ -2670,6 +2670,8 @@ impl Toolkit {
                         .child(mono_block(dex::describe(info, MAX_ROWS)))
                         .child(heading("Java body view (linear expressions, JADX-style)"))
                         .child(mono_block(crate::smali::java_source(&info.smali, 60)))
+                        .child(heading("Method cross references (top callees and callers)"))
+                        .child(mono_block(crate::smali::xrefs(&info.smali, 40)))
                         .child(heading(format!("Methods ({}) - click to disassemble", info.smali.len())))
                         .child(methods)
                         .when_some(info.smali.get(sel), |d, m| {

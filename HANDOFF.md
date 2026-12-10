@@ -49,7 +49,7 @@ env RUSTUP_TOOLCHAIN=stable \
 - Checkpoint commits: `2caab41` (memory symbols), `c9928d0` (registry), `ba35f18` (debugger),
   `9da23a5` (Java bodies), `13d8d29` (symbolic executor), `b0f1191` (KDFs), `411482f` (cloud
   posture), `06c3c4d` (disk recovery). `git log -1` is authoritative.
-- Test suite: 260 passed, 27 ignored, full suite green. Includes real ext4, synthetic exFAT,
+- Test suite: 261 passed, 27 ignored, full suite green. Includes real ext4, synthetic exFAT,
   NTFS testfs1, DEX Smali/Java bodies, a synthetic registry hive, SigV4, PBKDF2/scrypt, symbolic
   solver and executor vectors.
 - 33 engine families, 148 catalog tools in 15 categories.
@@ -74,7 +74,8 @@ env RUSTUP_TOOLCHAIN=stable \
 - Android DEX: header/classes plus method code decoded to Smali with the native Rust `dex` and
   `dalvik` crates (`app/src/dex.rs`, `app/src/smali.rs`). A linear Java expression body lifts
   common opcodes (constants, moves, fields, calls, arithmetic, branches by label, arrays,
-  returns) for `.dex` and APK entries; control flow is not yet structured into blocks.
+  returns) and a method-level xref table for `.dex` and APK entries; control flow is not yet
+  structured into blocks.
 - APK: `classes.dex` is extracted and shown as Smali/Java in the Archive tab. The v2/v3 APK
   Signing Block reader lists signer certificates, checks the 1 MiB chunked content digest and
   verifies RSA PKCS#1/PSS signatures (`app/src/apksign.rs`).

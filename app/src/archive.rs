@@ -171,6 +171,7 @@ pub fn deep(data: &[u8], a: &Archive) -> Vec<(String, Vec<String>)> {
                 }
                 out.push((format!("{} (Smali)", e.name), smali));
                 out.push((format!("{} (Java body view)", e.name), crate::smali::java_source(&info.smali, 80)));
+                out.push((format!("{} (method xrefs)", e.name), crate::smali::xrefs(&info.smali, 40)));
             }
         }
     }
