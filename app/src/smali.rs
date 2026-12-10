@@ -479,6 +479,23 @@ fn structure_forward_ifs(lines: Vec<String>) -> Vec<String> {
     let mut i = 0usize;
     while i < lines.len() {
         let line = &lines[i];
+        // do { body } while (cond); from `label: body if (cond) goto label;`
+        if let Some(label) = line.strip_suffix(':').filter(|l| l.starts_with("label_")) {
+            let branch = (i + 1..lines.len()).find(|&k| lines[k].starts_with("if (") && lines[k].contains(&format!("goto {label};")));
+            if let Some(k) = branch {
+                let body = &lines[i + 1..k];
+                let refs = lines.iter().filter(|l| l.contains(&format!("goto {label};"))).count();
+                if k > i + 1 && refs == 1 && clean(body) {
+                    if let Some(rest) = lines[k].strip_prefix("if (").and_then(|x| x.split_once(") goto ")) {
+                        out.push("do {".into());
+                        out.extend(body.iter().map(|l| format!("  {l}")));
+                        out.push(format!("}} while ({});", rest.0));
+                        i = k + 1;
+                        continue;
+                    }
+                }
+            }
+        }
         let Some(rest) = line.strip_prefix("if (") else {
             out.push(line.clone());
             i += 1;
@@ -700,6 +717,21 @@ mod tests {
         assert_eq!(branch_offset("v0, +7"), Some(7));
         assert_eq!(branch_offset("v0, -5"), Some(-5));
         assert_eq!(branch_offset("+7"), Some(7));
+    }
+
+    #[test]
+    fn structures_do_while() {
+        let lines = vec![
+            "label_0000:".into(),
+            "v0 = v0 + 1;".into(),
+            "if (v0 < 10) goto label_0000;".into(),
+            "return;".into(),
+        ];
+        let out = structure_forward_ifs(lines).join("\n");
+        assert!(out.contains("do {"), "{out}");
+        assert!(out.contains("  v0 = v0 + 1;"), "{out}");
+        assert!(out.contains("} while (v0 < 10);"), "{out}");
+        assert!(out.contains("return;"), "{out}");
     }
 
     #[test]
