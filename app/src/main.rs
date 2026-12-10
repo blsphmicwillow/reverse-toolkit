@@ -1077,11 +1077,23 @@ impl Toolkit {
         self._job = Some(cx.spawn(async move |this, cx| {
             let res = cx.background_executor().spawn(async move { build_bundle(path) }).await;
             this.update(cx, |this, cx| {
+                let chosen = if tab == Tab::Overview {
+                    match &res {
+                        Ok(b) if b.registry.is_some() => Tab::Registry,
+                        Ok(b) if b.evtx.is_some() => Tab::Evtx,
+                        Ok(b) if b.pcap.is_some() => Tab::Packets,
+                        Ok(b) if b.archive.is_some() => Tab::Archive,
+                        Ok(b) if b.dotnet.is_some() => Tab::Dotnet,
+                        _ => Tab::Overview,
+                    }
+                } else {
+                    tab
+                };
                 if let Ok(b) = &res {
                     let name = this.file.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     this.last_summary = Some((name, analysis_summary(b)));
                 }
-                this.view = View::Analysis(Some(res), tab);
+                this.view = View::Analysis(Some(res), chosen);
                 cx.notify();
             })
             .ok();
