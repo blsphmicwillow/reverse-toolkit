@@ -14,10 +14,14 @@ ureq = { version = "3", features = ["json"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 webpki-roots = "1"
 regex = "1"
+# SDR spectrum analysis: pure-Rust FFT, no native DSP library.
+rustfft = "6"
 # Clippy sound effects (OGG Vorbis), played through the OS audio device
 rodio = { version = "0.23", default-features = false, features = ["playback", "vorbis"] }
 goblin = "0.10"
 iced-x86 = "1.21"
+# Windows event logs (EVTX): the Rust parser used by Chainsaw, integrated here as a native engine.
+evtx = { version = "0.16", default-features = false }
 sha2 = "0.10"
 sha1 = "0.10"
 md-5 = "0.10"

@@ -13,6 +13,7 @@ mod checksum;
 mod cidr;
 mod epoch;
 mod flights;
+mod hostaudit;
 mod osint;
 mod numbase;
 mod pem;
@@ -22,7 +23,9 @@ mod jwt;
 mod demangle;
 mod detect;
 mod dex;
+mod dotnet;
 mod emu;
+mod evtx;
 mod exploit;
 mod fingerprint;
 mod functions;
@@ -35,6 +38,8 @@ mod knowledge;
 mod llm;
 mod net;
 mod recon;
+mod rfid;
+mod sdr;
 mod threatintel;
 mod office;
 mod pcap;
@@ -42,6 +47,7 @@ mod portscan;
 mod reverse;
 mod secrets;
 mod settings;
+mod supply;
 mod terminal;
 mod theme;
 mod tlsinspect;
@@ -53,8 +59,8 @@ mod update;
 mod yara;
 
 use gpui::{
-    AnyElement, App, Application, Bounds, ClipboardItem, Context, ExternalPaths, FocusHandle, Image, ImageFormat,
-    KeyDownEvent, PathPromptOptions, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
+    AnyElement, App, Application, Bounds, ClipboardItem, Context, CursorStyle, ExternalPaths, FocusHandle, Image, ImageFormat,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
     img, prelude::*, px, rgb, size,
 };
 use catalog::{parse_catalog, Category, Engine, Tool};
@@ -69,11 +75,59 @@ const MAX_ROWS: usize = 600; // shortcut: plain divs per list; switch to uniform
 const INPUT_PREVIEW: usize = 8192; // bytes of a loaded file pulled into the CyberChef input
 const BUILDS_URL: &str = "https://github.com/blsphmicwillow/reverse-toolkit/actions/workflows/release.yml";
 
+// The sidebar splitter: the catalog list can be widened, but only within sane bounds.
+const SIDEBAR_MIN: f32 = 190.0;
+const SIDEBAR_MAX: f32 = 380.0;
+
+/// Standalone engines that are not a row in catalog.txt. They live inside the catalog as a
+/// first-class category so every tool and every engine is searchable in one place.
+struct Builtin {
+    name: &'static str,
+    desc: &'static str,
+    group: &'static str,
+    key: &'static str,
+}
+
+const BUILTINS: &[Builtin] = &[
+    Builtin { name: "Analyze file", desc: "Static analysis: overview, functions, call graph, disassembly, emulator, strings, detect, carve, YARA, secrets, packets, archives, .NET IL, event logs.", group: "Analysis", key: "analyze" },
+    Builtin { name: "CyberChef", desc: "Live encoding and decoding recipe with Magic and single-byte XOR brute-force.", group: "Encoding and crypto", key: "chef" },
+    Builtin { name: "Crack hash", desc: "Dictionary and incremental cracking for MD5, SHA-1, SHA-256 and NTLM.", group: "Encoding and crypto", key: "crack" },
+    Builtin { name: "RSA crypto", desc: "Weak-key attacks: factorisation, small exponent, common modulus, plaintext recovery.", group: "Encoding and crypto", key: "crypto" },
+    Builtin { name: "JWT inspector", desc: "Decode header and claims, check the signing shape and expiry.", group: "Encoding and crypto", key: "jwt" },
+    Builtin { name: "Hash identifier", desc: "Identify a hash by its shape and length.", group: "Encoding and crypto", key: "hashid" },
+    Builtin { name: "Base converter", desc: "Hex, decimal, octal, binary, endian bytes and ASCII in one view.", group: "Encoding and crypto", key: "numbase" },
+    Builtin { name: "Checksums (CRC/Adler/FNV)", desc: "CRC-32, CRC-32C, CRC-16/CCITT, Adler-32 and FNV-1a.", group: "Encoding and crypto", key: "checksum" },
+    Builtin { name: "UUID / ULID decoder", desc: "Version, variant and embedded timestamp from UUIDs and ULIDs.", group: "Encoding and crypto", key: "uuid" },
+    Builtin { name: "Certificate decoder (PEM)", desc: "Decode an X.509 certificate, its fields and fingerprints.", group: "Encoding and crypto", key: "pem" },
+    Builtin { name: "Port scan (live)", desc: "TCP connect scan with service hints and open-port listing.", group: "Network", key: "scan" },
+    Builtin { name: "Web content discovery", desc: "Probe common paths and rank responses by status and size.", group: "Network", key: "web" },
+    Builtin { name: "Web fingerprint / WAF", desc: "Headers, cookies, framework, server and WAF signatures.", group: "Network", key: "fp" },
+    Builtin { name: "TLS / certificate scan", desc: "Handshake, certificate chain, ciphers and protocol details.", group: "Network", key: "tls" },
+    Builtin { name: "Recon (live)", desc: "DNS-over-HTTPS A/AAAA/MX/NS/TXT, reverse DNS and HTTP banner.", group: "Network", key: "recon" },
+    Builtin { name: "Threat intel (live)", desc: "CVE and IP reputation from keyless public feeds.", group: "Network", key: "ti" },
+    Builtin { name: "Flights nearby (live)", desc: "Live ADS-B aircraft with a radar scope and world map.", group: "OSINT and live data", key: "flights" },
+    Builtin { name: "SBOM / dependency audit", desc: "Build a CycloneDX SBOM from Cargo, npm, pip, Go, Maven, NuGet and OS package manifests, with offline advisory hints.", group: "Supply chain", key: "sbom" },
+    Builtin { name: "IaC / cloud misconfig", desc: "Scan Dockerfiles, Compose, Kubernetes, Terraform and GitHub Actions for privileged containers, public storage and wildcard IAM.", group: "Supply chain", key: "iac" },
+    Builtin { name: "Host audit", desc: "Endpoint checks: root accounts, SSH policy, wildcard listeners, suspicious processes, cron persistence, SUID binaries, kernel hardening and Docker exposure.", group: "Blue team", key: "host" },
+    Builtin { name: "SDR / IQ analyser", desc: "Read cu8, cs8, cs16, cf32 and WAV IQ captures: FFT carriers, occupied bandwidth, spectrum, waterfall and modulation hints.", group: "Hardware", key: "sdr" },
+    Builtin { name: "RFID decoder (Proxmark)", desc: "Decode EM4100, HID Wiegand 26/34 and Mifare/DESFire UIDs from raw bits or hex.", group: "Hardware", key: "rfid" },
+    Builtin { name: "OSINT location (cameras)", desc: "Reverse geocode and nearby surveillance / ALPR cameras.", group: "OSINT and live data", key: "osint" },
+    Builtin { name: "Exploit kit", desc: "De Bruijn pattern, offset finder, bad characters, shellcode and corpus mutations.", group: "Exploitation", key: "exploit" },
+];
+
+const BUILTIN_GROUPS: &[&str] = &["Analysis", "Encoding and crypto", "Network", "Supply chain", "Blue team", "Hardware", "OSINT and live data", "Exploitation"];
+
+fn builtin_matches(b: &Builtin, q: &str) -> bool {
+    q.is_empty() || b.name.to_lowercase().contains(q) || b.desc.to_lowercase().contains(q) || b.group.to_lowercase().contains(q)
+}
+
 /// Which analysis tab an engine lives in. The three workbench engines are separate views.
 fn tab_for(engine: Engine) -> Option<Tab> {
     Some(match engine {
         Engine::Overview => Tab::Overview,
         Engine::Functions | Engine::Decompile => Tab::Functions,
+        Engine::Dotnet => Tab::Dotnet,
+        Engine::Evtx => Tab::Evtx,
         Engine::Disassembly => Tab::Disasm,
         Engine::Emulate => Tab::Emulate,
         Engine::Strings => Tab::Strings,
@@ -101,6 +155,8 @@ struct Bundle {
     funcs: Vec<functions::Function>,
     cg: callgraph::CallGraph, // call graph over `funcs`
     dex: Option<Result<dex::DexInfo, String>>, // Some only when the file is a DEX
+    dotnet: Option<Result<dotnet::Image, String>>, // Some only when the file is a .NET assembly
+    evtx: Option<Result<evtx::Log, String>>,      // Some only when the file is a Windows event log
     office: Option<Result<office::Document, String>>, // Some only when the file is an OLE document
     uefi: Option<uefi::Firmware>, // Some only when the file holds UEFI firmware volumes
     ioc: ioc::Indicators,
@@ -183,13 +239,15 @@ fn build_bundle(path: PathBuf) -> Result<Bundle, String> {
         _ => Vec::new(),
     };
     let dex = dex::is_dex(&data).then(|| dex::parse(&data, 2000));
+    let dotnet = dotnet::is_dotnet(&data).then(|| dotnet::parse(&data, 6000));
+    let evtx = evtx::is_evtx(&data).then(|| evtx::parse(&data, 3000));
     let office = office::is_ole(&data).then(|| office::parse(&data, 500));
     let uefi = uefi::is_firmware(&data).then(|| uefi::scan(&data, 200));
     let cg = callgraph::build(&data, &funcs);
     if data.len() > KEEP_DATA_MAX {
         data = Vec::new();
     }
-    Ok(Bundle { report, det, carve, emap, yara, secrets, funcs, cg, dex, office, uefi, ioc, emu, data, pcap, archive, archive_deep })
+    Ok(Bundle { report, det, carve, emap, yara, secrets, funcs, cg, dex, dotnet, evtx, office, uefi, ioc, emu, data, pcap, archive, archive_deep })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -207,6 +265,8 @@ enum Tab {
     Indicators,
     Packets,
     Archive,
+    Dotnet,
+    Evtx,
 }
 const TABS: &[(Tab, &str)] = &[
     (Tab::Overview, "Overview"),
@@ -222,6 +282,8 @@ const TABS: &[(Tab, &str)] = &[
     (Tab::Indicators, "Indicators"),
     (Tab::Packets, "Packets"),
     (Tab::Archive, "Archive"),
+    (Tab::Dotnet, ".NET IL"),
+    (Tab::Evtx, "Event log"),
 ];
 
 enum View {
@@ -249,6 +311,10 @@ enum View {
     Flights,
     Osint,
     ThreatIntel,
+    SupplyChain,
+    HostAudit,
+    Rfid,
+    Sdr,
     Coverage,
     Updates,
     Settings,
@@ -262,6 +328,9 @@ struct Toolkit {
     focus: FocusHandle,
     file: Option<PathBuf>,
     view: View,
+    sidebar_width: f32,
+    sidebar_drag: Option<(f32, f32)>,
+    sidebar_drag_last: Option<std::time::Instant>,
     status: Option<String>,
     chef_input: String,
     recipe: Vec<Op>,
@@ -298,6 +367,21 @@ struct Toolkit {
     ti_out: Option<Vec<String>>,
     ti_busy: bool,
     _ti_job: Option<Task<()>>,
+    sc_input: String,
+    sc_mode: supply::Mode,
+    sc_out: Option<Vec<String>>,
+    sc_json: Option<String>,
+    sc_busy: bool,
+    _sc_job: Option<Task<()>>,
+    ha_out: Option<Vec<String>>,
+    ha_busy: bool,
+    _ha_job: Option<Task<()>>,
+    rfid_input: String,
+    rfid_out: Option<Vec<String>>,
+    sdr_input: String,
+    sdr_out: Option<Vec<String>>,
+    sdr_busy: bool,
+    _sdr_job: Option<Task<()>>,
     crypto_input: String,
     crypto_out: Option<Vec<String>>,
     jwt_input: String,
@@ -326,12 +410,17 @@ struct Toolkit {
     osint_busy: bool,
     _osint_job: Option<Task<()>>,
     func_sel: usize,
+    dotnet_type: usize,
+    dotnet_method: usize,
+    evtx_sel: usize,
     ex_input: String,
     pending: Option<Tab>, // engine tab to open after the file picker returns
     updates: Option<Result<update::Status, String>>,
     upd_msg: Option<String>,
     settings: Settings,
     logo: Arc<Image>,
+    clippy_img: Arc<Image>,
+    search_icon: Arc<Image>,
     clippy_input: String,
     clippy_log: Vec<(bool, String)>, // (is_user, text), oldest first
     clippy_chat_id: String,          // id of the saved chat currently open
@@ -431,6 +520,9 @@ impl Toolkit {
             focus: cx.focus_handle(),
             file: None,
             view: View::Catalog,
+            sidebar_width: 230.0,
+            sidebar_drag: None,
+            sidebar_drag_last: None,
             status: None,
             chef_input: String::new(),
             recipe: Vec::new(),
@@ -467,6 +559,21 @@ impl Toolkit {
             ti_out: None,
             ti_busy: false,
             _ti_job: None,
+            sc_input: ".".into(),
+            sc_mode: supply::Mode::Sbom,
+            sc_out: None,
+            sc_json: None,
+            sc_busy: false,
+            _sc_job: None,
+            ha_out: None,
+            ha_busy: false,
+            _ha_job: None,
+            rfid_input: String::new(),
+            rfid_out: None,
+            sdr_input: String::new(),
+            sdr_out: None,
+            sdr_busy: false,
+            _sdr_job: None,
             crypto_input: String::new(),
             crypto_out: None,
             jwt_input: String::new(),
@@ -495,12 +602,17 @@ impl Toolkit {
             osint_busy: false,
             _osint_job: None,
             func_sel: 0,
+            dotnet_type: 0,
+            dotnet_method: 0,
+            evtx_sel: 0,
             ex_input: String::new(),
             pending: None,
             updates: None,
             upd_msg: None,
             settings: Settings::load(),
             logo: Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../assets/kultura.png").to_vec())),
+            clippy_img: Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../assets/clippy.png").to_vec())),
+            search_icon: Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../assets/search.png").to_vec())),
             clippy_input: String::new(),
             clippy_log: chat_log,
             clippy_chat_id: chat_id,
@@ -531,6 +643,150 @@ impl Toolkit {
         self._job = None;
         self.status = None;
         cx.notify();
+    }
+
+    fn sidebar_resize_start(&mut self, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if ev.button == MouseButton::Left {
+            self.sidebar_drag = Some((f32::from(ev.position.x), self.sidebar_width));
+            self.sidebar_drag_last = None;
+            cx.notify();
+        }
+    }
+
+    fn sidebar_resize_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((start_x, start_w)) = self.sidebar_drag {
+            // Mouse move events arrive far faster than a display can paint. Cap the layout work at
+            // 60 Hz and ignore sub-pixel jitter, so a resize never queues a repaint per event.
+            if self.sidebar_drag_last.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(16)) {
+                return;
+            }
+            let w = (start_w + (f32::from(ev.position.x) - start_x)).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
+            if (w - self.sidebar_width).abs() >= 2.0 {
+                self.sidebar_width = w;
+                self.sidebar_drag_last = Some(std::time::Instant::now());
+                cx.notify();
+            }
+        }
+    }
+
+    fn sidebar_resize_end(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_drag.take().is_some() {
+            self.sidebar_drag_last = None;
+            cx.notify();
+        }
+    }
+
+    fn open_builtin(&mut self, key: &str, cx: &mut Context<Self>) {
+        match key {
+            "analyze" => self.start_analysis(cx),
+            "chef" => self.go(View::Chef, cx),
+            "crack" => self.go(View::Crack, cx),
+            "crypto" => self.go(View::Crypto, cx),
+            "exploit" => self.go(View::Exploit, cx),
+            "recon" => self.go(View::Recon, cx),
+            "scan" => self.go(View::PortScan, cx),
+            "web" => self.go(View::WebDisco, cx),
+            "fp" => self.go(View::Fingerprint, cx),
+            "tls" => self.go(View::Tls, cx),
+            "jwt" => self.go(View::Jwt, cx),
+            "hashid" => self.go(View::HashId, cx),
+            "numbase" => self.go(View::NumBase, cx),
+            "checksum" => self.go(View::Checksum, cx),
+            "uuid" => self.go(View::Uuid, cx),
+            "pem" => self.go(View::Pem, cx),
+            "cidr" => self.go(View::Cidr, cx),
+            "epoch" => self.go(View::Epoch, cx),
+            "flights" => self.go(View::Flights, cx),
+            "osint" => self.go(View::Osint, cx),
+            "ti" => self.go(View::ThreatIntel, cx),
+            "sbom" => {
+                self.sc_mode = supply::Mode::Sbom;
+                self.go(View::SupplyChain, cx)
+            }
+            "iac" => {
+                self.sc_mode = supply::Mode::Iac;
+                self.go(View::SupplyChain, cx)
+            }
+            "host" => {
+                self.go(View::HostAudit, cx);
+                self.start_hostaudit(cx);
+            }
+            "rfid" => self.go(View::Rfid, cx),
+            "sdr" => self.go(View::Sdr, cx),
+            "term" => {
+                self.term.open();
+                self.term_tick(cx);
+                self.go(View::Terminal, cx)
+            }
+            _ => {}
+        }
+    }
+
+    fn builtin_row(&self, b: &'static Builtin, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id(SharedString::from(format!("builtin-{}", b.key)))
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .bg(rgb(th().panel))
+            .hover(|d| d.bg(rgb(th().hover)))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.open_builtin(b.key, cx)))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().text_color(rgb(th().text)).child(b.name))
+                    .child(div().px_2().rounded_md().text_xs().bg(rgb(th().good_bg)).text_color(rgb(th().good)).child("built-in engine")),
+            )
+            .child(div().text_xs().text_color(rgb(th().text)).child(b.desc))
+            .into_any_element()
+    }
+
+    fn search_bar(&self, id: &'static str, _compact: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let mut bar = div()
+            .id(id)
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .bg(rgb(th().panel))
+            .border_1()
+            .border_color(rgb(th().border))
+            .flex()
+            .items_center()
+            .gap_2()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.go(View::Catalog, cx)))
+            .child(img(self.search_icon.clone()).w(px(15.)).h(px(15.)));
+        if !self.query.is_empty() {
+            bar = bar.child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .text_sm()
+                    .text_color(rgb(th().text))
+                    .child(format!("{}|", self.query)),
+            );
+            bar = bar.child(
+                div()
+                    .id(SharedString::from(format!("{id}-clear")))
+                    .text_xs()
+                    .text_color(rgb(th().dim))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.query.clear();
+                        cx.notify();
+                    }))
+                    .child("\u{2715}"),
+            );
+        } else {
+            bar = bar.child(div().flex_1().text_sm().text_color(rgb(th().dim)).child("Search"));
+        }
+        bar
     }
 
     fn start_reverse(&mut self, owner: String, repo: String, cx: &mut Context<Self>) {
@@ -585,6 +841,9 @@ impl Toolkit {
     fn analyze_file(&mut self, tab: Tab, cx: &mut Context<Self>) {
         let Some(path) = self.file.clone() else { return self.open_file(cx) };
         self.func_sel = 0;
+        self.dotnet_type = 0;
+        self.dotnet_method = 0;
+        self.evtx_sel = 0;
         self.go(View::Analysis(None, tab), cx);
         self._job = Some(cx.spawn(async move |this, cx| {
             let res = cx.background_executor().spawn(async move { build_bundle(path) }).await;
@@ -646,6 +905,87 @@ impl Toolkit {
         }));
     }
 
+    fn start_supply(&mut self, cx: &mut Context<Self>) {
+        if self.sc_busy {
+            return;
+        }
+        let input = self.sc_input.trim().to_string();
+        if input.is_empty() {
+            self.sc_out = Some(vec!["Enter a project directory or a manifest path first.".into()]);
+            return cx.notify();
+        }
+        let mode = self.sc_mode;
+        self.sc_busy = true;
+        self.sc_out = Some(vec![format!("Scanning {input} ({})...", mode.label())]);
+        self.sc_json = None;
+        cx.notify();
+        self._sc_job = Some(cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let p = std::path::PathBuf::from(input);
+                    supply::scan(&p, mode)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.sc_busy = false;
+                match res {
+                    Ok(r) => {
+                        this.sc_json = r.json;
+                        this.sc_out = Some(r.lines);
+                    }
+                    Err(e) => {
+                        this.sc_json = None;
+                        this.sc_out = Some(vec![e]);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn start_hostaudit(&mut self, cx: &mut Context<Self>) {
+        if self.ha_busy {
+            return;
+        }
+        self.ha_busy = true;
+        self.ha_out = Some(vec!["Reading /etc, /proc and process metadata...".into()]);
+        cx.notify();
+        self._ha_job = Some(cx.spawn(async move |this, cx| {
+            let lines = cx.background_executor().spawn(async move { hostaudit::scan().lines }).await;
+            this.update(cx, |this, cx| {
+                this.ha_busy = false;
+                this.ha_out = Some(lines);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn start_sdr(&mut self, cx: &mut Context<Self>) {
+        if self.sdr_busy {
+            return;
+        }
+        let spec = self.sdr_input.trim().to_string();
+        if spec.is_empty() {
+            self.sdr_out = Some(vec!["Enter: path [sample_rate_hz] [center_hz]".into()]);
+            return cx.notify();
+        }
+        self.sdr_busy = true;
+        self.sdr_out = Some(vec![format!("Analysing {spec}...")]);
+        cx.notify();
+        self._sdr_job = Some(cx.spawn(async move |this, cx| {
+            let lines = cx.background_executor().spawn(async move { sdr::scan(&spec) }).await;
+            this.update(cx, |this, cx| {
+                this.sdr_busy = false;
+                this.sdr_out = Some(lines);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn start_crack(&mut self, cx: &mut Context<Self>) {
         let target = self.crack_input.trim().to_string();
         if target.is_empty() {
@@ -696,6 +1036,9 @@ impl Toolkit {
             View::Fingerprint => Some(&mut self.fp_input),
             View::Tls => Some(&mut self.tls_input),
             View::ThreatIntel => Some(&mut self.ti_input),
+            View::SupplyChain => Some(&mut self.sc_input),
+            View::Rfid => Some(&mut self.rfid_input),
+            View::Sdr => Some(&mut self.sdr_input),
             View::Clippy => Some(&mut self.clippy_input),
             _ => None,
         };
@@ -737,8 +1080,12 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Fingerprint) => return self.start_fp(cx),
             "enter" if matches!(self.view, View::Tls) => return self.start_tls(cx),
             "enter" if matches!(self.view, View::ThreatIntel) => return self.start_ti(cx),
+            "enter" if matches!(self.view, View::SupplyChain) => return self.start_supply(cx),
+            "enter" if matches!(self.view, View::HostAudit) => return self.start_hostaudit(cx),
+            "enter" if matches!(self.view, View::Rfid) => return self.run_rfid(cx),
+            "enter" if matches!(self.view, View::Sdr) => return self.start_sdr(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -767,78 +1114,60 @@ impl Toolkit {
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut side = div().id("sidebar-content").flex_1().min_h(px(0.)).overflow_y_scroll().p_2().gap_1().flex().flex_col();
-        side = side.child(heading("ENGINES").pt_1());
-        for (label, id) in [
-            ("Analyze file", "nav-an"),
-            ("CyberChef", "nav-chef"),
-            ("Crack hash", "nav-crack"),
-            ("RSA crypto", "nav-crypto"),
-            ("Exploit kit", "nav-exploit"),
-            ("Recon (live)", "nav-recon"),
-            ("Port scan (live)", "nav-scan"),
-            ("Web content discovery", "nav-web"),
-            ("Web fingerprint / WAF", "nav-fp"),
-            ("TLS / certificate scan", "nav-tls"),
-            ("JWT inspector", "nav-jwt"),
-            ("Hash identifier", "nav-hashid"),
-            ("Base converter", "nav-numbase"),
-            ("Checksums (CRC/Adler/FNV)", "nav-checksum"),
-            ("UUID / ULID decoder", "nav-uuid"),
-            ("Certificate decoder (PEM)", "nav-pem"),
-            ("CIDR / IP calculator", "nav-cidr"),
-            ("Epoch / timestamp", "nav-epoch"),
-            ("Flights nearby (live)", "nav-flights"),
-            ("OSINT location (cameras)", "nav-osint"),
-            ("Threat intel (live)", "nav-ti"),
-            ("Terminal (Arch / Kali)", "nav-term"),
-            ("Clippy", "nav-clippy"),
-            ("Engine coverage", "nav-cov"),
-            ("Check updates", "nav-upd"),
-            ("Settings", "nav-set"),
-        ] {
-            let active = matches!((id, &self.view), ("nav-set", View::Settings) | ("nav-clippy", View::Clippy) | ("nav-term", View::Terminal));
-            side = side.child(button(id, label).bg(rgb(th().nav)).when(active, |d| d.bg(rgb(th().surface_hi)).text_color(rgb(th().text_hi))).on_click(cx.listener(move |this, _, _, cx| match id {
-                "nav-chef" => this.go(View::Chef, cx),
-                "nav-crack" => this.go(View::Crack, cx),
-                "nav-crypto" => this.go(View::Crypto, cx),
-                "nav-exploit" => this.go(View::Exploit, cx),
-                "nav-recon" => this.go(View::Recon, cx),
-                "nav-scan" => this.go(View::PortScan, cx),
-                "nav-web" => this.go(View::WebDisco, cx),
-                "nav-fp" => this.go(View::Fingerprint, cx),
-                "nav-tls" => this.go(View::Tls, cx),
-                "nav-jwt" => this.go(View::Jwt, cx),
-                "nav-hashid" => this.go(View::HashId, cx),
-                "nav-numbase" => this.go(View::NumBase, cx),
-                "nav-checksum" => this.go(View::Checksum, cx),
-                "nav-uuid" => this.go(View::Uuid, cx),
-                "nav-pem" => this.go(View::Pem, cx),
-                "nav-cidr" => this.go(View::Cidr, cx),
-                "nav-epoch" => this.go(View::Epoch, cx),
-                "nav-flights" => this.go(View::Flights, cx),
-                "nav-osint" => this.go(View::Osint, cx),
-                "nav-ti" => this.go(View::ThreatIntel, cx),
-                "nav-term" => {
-                    this.term.open();
-                    this.term_tick(cx);
-                    this.go(View::Terminal, cx)
-                }
-                "nav-clippy" => this.go(View::Clippy, cx),
-                "nav-cov" => this.go(View::Coverage, cx),
-                "nav-upd" => this.check_updates(true, cx),
-                "nav-set" => this.go(View::Settings, cx),
-                _ => this.start_analysis(cx),
-            })));
-        }
-        side = side.child(heading("CATALOG").pt_3());
         let total: usize = self.cats.iter().map(|c| c.tools.len()).sum();
-        let entries = std::iter::once((None, "All".to_string(), total)).chain(self.cats.iter().enumerate().map(|(i, c)| (Some(i), c.name.clone(), c.tools.len())));
+        let clippy_active = matches!(self.view, View::Clippy);
+        let clippy_top = div().id("clippy-top").flex_none().px_2().pt_2().child(
+            div()
+                .id("clippy-card")
+                .p_2()
+                .rounded_lg()
+                .bg(rgb(if clippy_active { th().surface_hi } else { th().surface }))
+                .flex()
+                .items_center()
+                .gap_2()
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(th().hover)))
+                .on_click(cx.listener(|this, _, _, cx| this.go(View::Clippy, cx)))
+                .child(img(self.clippy_img.clone()).w(px(24.)).h(px(46.)))
+                .child(div().flex().flex_col().child(div().text_sm().text_color(rgb(th().text_hi)).child("Clippy")).child(div().text_xs().text_color(rgb(th().dim)).child("Local assistant"))),
+        );
+        let term_active = matches!(self.view, View::Terminal);
+        let terminal_top = div().flex_none().px_2().pt_1().child(
+            div()
+                .id("terminal-top")
+                .px_2()
+                .py_2()
+                .rounded_lg()
+                .bg(rgb(if term_active { th().surface_hi } else { th().surface }))
+                .flex()
+                .items_center()
+                .gap_2()
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(th().hover)))
+                .on_click(cx.listener(|this, _, _, cx| this.open_builtin("term", cx)))
+                .child(div().w(px(28.)).h(px(46.)).flex().items_center().justify_center().font_family(MONO).text_xl().text_color(rgb(th().accent)).child(">_"))
+                .child(div().flex().flex_col().child(div().text_sm().text_color(rgb(th().text_hi)).child("Terminal")).child(div().text_xs().text_color(rgb(th().dim)).child("Arch / Kali"))),
+        );
+        let mut side = div().id("sidebar-content").flex_1().min_h(px(0.)).overflow_y_scroll().p_2().gap_1().flex().flex_col();
+        side = side.child(
+            heading("CATALOG")
+                .id("catalog-heading")
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.selected = None;
+                    this.go(View::Catalog, cx);
+                })),
+        );
+        side = side.child(self.search_bar("nav-search", true, cx));
+        let entries = std::iter::once((None, "All tools".to_string(), total + BUILTINS.len()))
+            .chain(std::iter::once((Some(self.cats.len()), "Built-in engines".to_string(), BUILTINS.len())))
+            .chain(self.cats.iter().enumerate().map(|(i, c)| (Some(i), c.name.clone(), c.tools.len())));
         for (sel, name, n) in entries {
             let active = self.selected == sel && matches!(self.view, View::Catalog);
+            let id = SharedString::from(format!("cat-{}", sel.map_or_else(|| "all".to_string(), |i| i.to_string())));
             side = side.child(
                 div()
-                    .id(SharedString::from(format!("cat-{name}")))
+                    .id(id)
                     .px_2()
                     .py_1()
                     .rounded_md()
@@ -857,6 +1186,14 @@ impl Toolkit {
                     .child(div().text_color(rgb(th().dim)).child(n.to_string())),
             );
         }
+        side = side.child(heading("SYSTEM").pt_3());
+        for (label, id) in [("Engine coverage", "nav-cov"), ("Check updates", "nav-upd"), ("Settings", "nav-set")] {
+            side = side.child(button(id, label).bg(rgb(th().nav)).on_click(cx.listener(move |this, _, _, cx| match id {
+                "nav-cov" => this.go(View::Coverage, cx),
+                "nav-upd" => this.check_updates(true, cx),
+                _ => this.go(View::Settings, cx),
+            })));
+        }
         let footer = div()
             .flex_none()
             .px_3()
@@ -868,13 +1205,51 @@ impl Toolkit {
             .gap_1()
             .child(div().text_xs().text_color(rgb(th().dim)).child("Powered by"))
             .child(img(self.logo.clone()).w(px(150.)).h(px(22.)));
-        div().id("sidebar").w(px(230.)).h_full().flex_none().bg(rgb(th().bg1)).flex().flex_col().child(side).child(footer)
+        div().id("sidebar").w(px(self.sidebar_width)).h_full().flex_none().bg(rgb(th().bg1)).flex().flex_col().child(clippy_top).child(terminal_top).child(side).child(footer)
     }
 
     fn render_catalog(&self, cx: &mut Context<Self>) -> (AnyElement, usize) {
         let q = self.query.to_lowercase();
-        let mut list = div().id("tools").flex_1().overflow_y_scroll().p_3().flex().flex_col().gap_1();
+        let total: usize = self.cats.iter().map(|c| c.tools.len()).sum();
+        let header = div()
+            .px_4()
+            .pt_4()
+            .pb_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_lg().child("Catalog")),
+            )
+            .child(div().text_sm().text_color(rgb(th().muted)).child(format!(
+                "{total} catalog tools and {} built-in engines. Every row opens its native engine; reference rows open their project page.",
+                BUILTINS.len()
+            )))
+            .child(self.search_bar("catalog-search", false, cx));
+        let mut list = div().id("tools").flex_1().min_h(px(0.)).overflow_y_scroll().px_3().pb_3().flex().flex_col().gap_1();
         let mut shown = 0;
+        let show_builtins = self.selected.is_none() || self.selected == Some(self.cats.len());
+        if show_builtins {
+            let hits: Vec<&'static Builtin> = BUILTINS.iter().filter(|b| builtin_matches(b, &q)).collect();
+            if !hits.is_empty() {
+                list = list.child(heading("BUILT-IN ENGINES"));
+                for group in BUILTIN_GROUPS {
+                    let group_hits: Vec<&'static Builtin> = hits.iter().copied().filter(|b| b.group == *group).collect();
+                    if group_hits.is_empty() {
+                        continue;
+                    }
+                    list = list.child(div().pt_2().text_xs().text_color(rgb(th().dim)).child(*group));
+                    for b in group_hits {
+                        shown += 1;
+                        list = list.child(self.builtin_row(b, cx));
+                    }
+                }
+            }
+        }
         for (ci, cat) in self.cats.iter().enumerate() {
             if self.selected.is_some_and(|s| s != ci) {
                 continue;
@@ -905,7 +1280,7 @@ impl Toolkit {
                             Some(Engine::Recon) => this.go(View::Recon, cx),
                             Some(Engine::PortScan) => this.go(View::PortScan, cx),
                             Some(Engine::ThreatIntel) => this.go(View::ThreatIntel, cx),
-                                                            Some(e) => match tab_for(e) {
+                            Some(e) => match tab_for(e) {
                                 Some(tab) if this.file.is_some() => this.analyze_file(tab, cx),
                                 Some(tab) => {
                                     this.pending = Some(tab);
@@ -933,9 +1308,9 @@ impl Toolkit {
             }
         }
         if shown == 0 {
-            list = list.child(div().p_4().text_color(rgb(th().dim)).child("No matches."));
+            list = list.child(div().p_4().text_color(rgb(th().dim)).child("No tools or engines match that search."));
         }
-        (list.into_any_element(), shown)
+        (div().id("catalog-pane").flex_1().min_h(px(0.)).flex().flex_col().child(header).child(list).into_any_element(), shown)
     }
 
     fn render_reverse(&self, name: &str, res: Option<&Result<reverse::Reversed, String>>, cx: &mut Context<Self>) -> AnyElement {
@@ -1016,6 +1391,8 @@ impl Toolkit {
             Tab::Secrets => self.tab_secrets(b),
             Tab::Packets => self.tab_packets(b, cx),
             Tab::Archive => self.tab_archive(b, cx),
+            Tab::Dotnet => self.tab_dotnet(b, cx),
+            Tab::Evtx => self.tab_evtx(b, cx),
         };
         let name = b.report.path.rsplit(['/', '\\']).next().unwrap_or("file").to_string();
         pane.child(top)
@@ -1318,6 +1695,175 @@ impl Toolkit {
                 .collect()
         };
         div().flex().flex_col().gap_2().child(heading(format!("Hardcoded secrets (Gitleaks-style) - {}", b.secrets.len()))).child(mono_block(lines)).into_any_element()
+    }
+
+    fn tab_evtx(&self, b: &Bundle, cx: &mut Context<Self>) -> AnyElement {
+        let log = match &b.evtx {
+            None => return mono_block(vec!["Not an EVTX file. Open a Windows event log (.evtx) to build a timeline and run the high-signal detections.".into()]).into_any_element(),
+            Some(Err(e)) => return mono_block(vec![format!("EVTX parse failed: {e}")]).into_any_element(),
+            Some(Ok(l)) => l,
+        };
+        let sel = self.evtx_sel.min(log.events.len().saturating_sub(1));
+        let mut rows = div().id("evtx-rows").max_h(px(260.)).overflow_y_scroll().flex().flex_col().p_2().rounded_md().bg(rgb(th().panel)).text_xs().font_family(MONO);
+        if log.events.is_empty() {
+            rows = rows.child("(no events)");
+        }
+        for (i, e) in log.events.iter().take(MAX_ROWS).enumerate() {
+            rows = rows.child(
+                div()
+                    .id(SharedString::from(format!("evtx-{i}")))
+                    .px_1()
+                    .min_h(px(14.))
+                    .cursor_pointer()
+                    .when(i == sel, |d| d.bg(rgb(th().surface)).text_color(rgb(th().text_hi)))
+                    .hover(|d| d.bg(rgb(th().hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.evtx_sel = i;
+                        cx.notify();
+                    }))
+                    .child(format!(
+                        "{:<30}  {:<6} L{}  {:<30}  {}",
+                        e.time.chars().take(30).collect::<String>(),
+                        e.id,
+                        e.level,
+                        e.provider.chars().take(30).collect::<String>(),
+                        e.computer
+                    )),
+            );
+        }
+        let detail = log.events.get(sel).map(evtx::event_detail).unwrap_or_else(|| vec!["(no event selected)".into()]);
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(heading("Event log summary (Chainsaw / Hayabusa style)"))
+            .child(mono_block(evtx::describe(log, 20)))
+            .child(heading(format!("High-signal detections ({})", log.suspicious.len())))
+            .child(mono_block(if log.suspicious.is_empty() { vec!["(none of the built-in detections fired)".into()] } else { log.suspicious.clone() }))
+            .child(heading(format!("Timeline ({} events, click to inspect)", log.events.len())))
+            .child(rows)
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(heading("Selected event"))
+                    .when_some(log.events.get(sel), |d, e| {
+                        let body = evtx::event_detail(e).join("\n");
+                        d.child(self.clippy_btn("evtx-clip", &format!("EVTX event {}", e.id), body, cx))
+                    }),
+            )
+            .child(mono_block(detail))
+            .child(div().text_xs().text_color(rgb(th().dim)).child(
+                "The EVTX container and BinXML are parsed natively; detections cover log clearing, failed logons, service/task creation, account changes, PowerShell script blocks, Defender hits and network-share access. Nothing is executed.",
+            ))
+            .into_any_element()
+    }
+
+    fn tab_dotnet(&self, b: &Bundle, cx: &mut Context<Self>) -> AnyElement {
+        let img = match &b.dotnet {
+            None => return mono_block(vec!["Not a .NET assembly: this PE has no CLI header. Open a .dll or .exe built for .NET / .NET Framework.".into()]).into_any_element(),
+            Some(Err(e)) => return mono_block(vec![format!(".NET metadata could not be read: {e}")]).into_any_element(),
+            Some(Ok(i)) => i,
+        };
+        let selected = self.dotnet_type.min(img.types.len().saturating_sub(1));
+        // <Module> and a few metadata-only types have no methods; land on the first real type.
+        let ti = if img.types.get(selected).is_some_and(|t| t.method_rows.is_empty()) {
+            img.types.iter().position(|t| !t.method_rows.is_empty()).unwrap_or(selected)
+        } else {
+            selected
+        };
+        let ty = img.types.get(ti);
+        let mut type_rows = div().id("dn-types").max_h(px(230.)).overflow_y_scroll().flex().flex_col().p_2().rounded_md().bg(rgb(th().panel)).text_xs().font_family(MONO);
+        for (i, t) in img.types.iter().take(MAX_ROWS).enumerate() {
+            let name = format!("[{i:>4}] {:<46} {:>4} meth {:>4} fld  {}", t.full_name(), t.method_rows.len(), t.field_rows.len(), dotnet::type_flags(t.flags));
+            type_rows = type_rows.child(
+                div()
+                    .id(SharedString::from(format!("dn-type-{i}")))
+                    .px_1()
+                    .min_h(px(14.))
+                    .cursor_pointer()
+                    .when(i == ti, |d| d.bg(rgb(th().surface)).text_color(rgb(th().text_hi)))
+                    .hover(|d| d.bg(rgb(th().hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.dotnet_type = i;
+                        this.dotnet_method = 0;
+                        cx.notify();
+                    }))
+                    .child(name),
+            );
+        }
+        let method_rows: &[u32] = ty.map(|t| t.method_rows.as_slice()).unwrap_or(&[]);
+        let mi = self.dotnet_method.min(method_rows.len().saturating_sub(1));
+        let mut method_box = div().id("dn-methods").max_h(px(210.)).overflow_y_scroll().flex().flex_col().p_2().rounded_md().bg(rgb(th().panel)).text_xs().font_family(MONO);
+        if method_rows.is_empty() {
+            method_box = method_box.child("(this type has no methods)");
+        }
+        for (i, row) in method_rows.iter().take(400).enumerate() {
+            let label = img.methods.get(*row as usize - 1).map(|m| format!("[{i:>3}] {}", m.display)).unwrap_or_else(|| format!("[{i:>3}] method row {row}"));
+            method_box = method_box.child(
+                div()
+                    .id(SharedString::from(format!("dn-method-{i}")))
+                    .px_1()
+                    .min_h(px(14.))
+                    .cursor_pointer()
+                    .when(i == mi, |d| d.bg(rgb(th().surface)).text_color(rgb(th().text_hi)))
+                    .hover(|d| d.bg(rgb(th().hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.dotnet_method = i;
+                        cx.notify();
+                    }))
+                    .child(label),
+            );
+        }
+        let method = method_rows.get(mi).and_then(|r| (*r as usize).checked_sub(1)).and_then(|i| img.methods.get(i));
+        let field_lines: Vec<String> = match ty {
+            Some(t) => t
+                .field_rows
+                .iter()
+                .filter_map(|r| (*r as usize).checked_sub(1))
+                .filter_map(|i| img.fields.get(i))
+                .map(|f| format!("0x{:04x}  {:<32} {}", f.flags, f.name, f.signature))
+                .collect(),
+            None => Vec::new(),
+        };
+        let il = method.map(|m| dotnet::il_lines(img, m, 500)).unwrap_or_else(|| vec!["Select a type and method to disassemble IL.".into()]);
+        let title = ty.map(|t| t.full_name()).unwrap_or_else(|| "(no types)".into());
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(heading("CLI / metadata summary"))
+            .child(mono_block(dotnet::describe(img, 0)))
+            .child(heading(format!("Types ({}) - click to inspect", img.types.len())))
+            .child(type_rows)
+            .child(heading(format!("Methods in {title} ({})", method_rows.len())))
+            .child(method_box)
+            .child(heading(format!("Fields in {title} ({})", field_lines.len())))
+            .child(mono_block(if field_lines.is_empty() { vec!["(this type has no fields)".into()] } else { field_lines }))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(heading("CIL / IL disassembly"))
+                    .when_some(method, |d, m| {
+                        let body = il.join("\n");
+                        d.child(self.clippy_btn("dn-clip", &m.display, body, cx))
+                    }),
+            )
+            .child(mono_block(il))
+            .when(!img.type_refs.is_empty(), |d| {
+                let mut refs: Vec<String> = img.type_refs.iter().take(120).cloned().collect();
+                if img.type_refs.len() > 120 {
+                    refs.push(format!("... {} more referenced types", img.type_refs.len() - 120));
+                }
+                d.child(heading(format!("Referenced types ({})", img.type_refs.len()))).child(mono_block(refs))
+            })
+            .child(div().text_xs().text_color(rgb(th().dim)).child(
+                "Read-only: ECMA-335 metadata, method signatures with resolved type names, and IL with token-resolved calls, fields and strings. No code is executed, no runtime is installed.",
+            ))
+            .into_any_element()
     }
 
     fn tab_packets(&self, b: &Bundle, cx: &mut Context<Self>) -> AnyElement {
@@ -1920,6 +2466,129 @@ impl Toolkit {
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("ti-clip", "Threat intel", body, cx))).child(mono_block(o))
             })
             .child(div().text_xs().text_color(rgb(th().dim)).child("Fetches live feeds from cisa.gov and abuse.ch. The indicator is matched locally against the downloaded feed."))
+            .into_any_element()
+    }
+
+    fn render_rfid(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("rfid")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().child(self.back(cx)).child(button("run-rfid", "Decode (Enter)").bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.run_rfid(cx)))))
+            .child(div().text_lg().child("RFID / proximity card decoder (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child(
+                "Proxmark3 client style offline decode: paste a 64-bit EM4100 frame (or 128 Manchester bits), a 26/34-bit HID Wiegand value, or a Mifare / DESFire UID in hex.",
+            ))
+            .child(heading("Raw bits (0/1) or hex UID - type or Ctrl+V, then Enter"))
+            .child(mono_block(vec![format!("{}|", self.rfid_input)]))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: 1111111110000101000... (EM4100)   101000111101000... (Wiegand 26)   DEADBEEF (4-byte UID)"))
+            .when_some(self.rfid_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("rfid-clip", "RFID decode", body, cx))).child(mono_block(o))
+            })
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Offline: decodes the numbers you paste. No reader, no radio, no writes."))
+            .into_any_element()
+    }
+
+    fn render_sdr(&self, cx: &mut Context<Self>) -> AnyElement {
+        let run_label = if self.sdr_busy { "Analysing..." } else { "Analyse (Enter)" };
+        div()
+            .id("sdr")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().child(self.back(cx)).child(button("run-sdr", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_sdr(cx)))))
+            .child(div().text_lg().child("SDR / IQ analyser (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child(
+                "GNU Radio / HackRF / Universal Radio Hacker style offline capture reader: cu8, cs8, cs16, cf32 and WAV IQ files, an FFT with the strongest carriers, 99% occupied bandwidth, an ASCII spectrum and waterfall, and envelope/phase modulation hints.",
+            ))
+            .child(heading("Path, optional sample rate and center frequency - type or Ctrl+V, then Enter"))
+            .child(mono_block(vec![format!("{}|", self.sdr_input)]))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: capture.cu8 2400000 100000000   signal.cs16 1000000 433920000   recording.wav"))
+            .when_some(self.sdr_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("sdr-clip", "SDR analysis", body, cx))).child(mono_block(o))
+            })
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Read-only: parses a file, never opens a radio device and never transmits."))
+            .into_any_element()
+    }
+
+    fn render_supply(&self, cx: &mut Context<Self>) -> AnyElement {
+        let run_label = if self.sc_busy { "Scanning..." } else { "Scan (Enter)" };
+        let mut top = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(self.back(cx))
+            .child(button("sc-sbom", "SBOM").when(self.sc_mode == supply::Mode::Sbom, |d| d.bg(rgb(th().good_bg))).on_click(cx.listener(|this, _, _, cx| {
+                this.sc_mode = supply::Mode::Sbom;
+                this.sc_out = None;
+                this.sc_json = None;
+                cx.notify();
+            })))
+            .child(button("sc-iac", "IaC").when(self.sc_mode == supply::Mode::Iac, |d| d.bg(rgb(th().good_bg))).on_click(cx.listener(|this, _, _, cx| {
+                this.sc_mode = supply::Mode::Iac;
+                this.sc_out = None;
+                this.sc_json = None;
+                cx.notify();
+            })))
+            .child(button("sc-run", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_supply(cx))));
+        if let Some(j) = self.sc_json.clone() {
+            top = top.child(button("sc-copy", "Copy CycloneDX").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(j.clone()))));
+        }
+        div()
+            .id("supply")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(top)
+            .child(div().text_lg().child("Supply chain and cloud configuration (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child(
+                "Syft / Grype / Trivy / Checkov / Kubescape / Kube-bench style: build a CycloneDX SBOM from Cargo, npm, yarn, pnpm, pip, Poetry, Go, Maven, RubyGems, Composer, NuGet, pub, Hex and dpkg manifests, or scan Dockerfiles, Compose, Kubernetes, Terraform and GitHub Actions for high-signal misconfigurations.",
+            ))
+            .child(heading("Project directory or manifest path - type or Ctrl+V, then Enter"))
+            .child(mono_block(vec![format!("{}|", self.sc_input)]))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: .   /path/to/repo   package-lock.json   Dockerfile   k8s/"))
+            .when_some(self.sc_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("sc-clip", "Supply chain scan", body, cx))).child(mono_block(o))
+            })
+            .child(div().text_xs().text_color(rgb(th().dim)).child(
+                "Offline: manifests and IaC files are read locally; the CycloneDX document is built in memory and only copied when you ask. No package data leaves the machine.",
+            ))
+            .into_any_element()
+    }
+
+    fn render_hostaudit(&self, cx: &mut Context<Self>) -> AnyElement {
+        let run_label = if self.ha_busy { "Auditing..." } else { "Run audit (Enter)" };
+        div()
+            .id("hostaudit")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().child(self.back(cx)).child(button("ha-run", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_hostaudit(cx)))))
+            .child(div().text_lg().child("Host audit (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child(
+                "Osquery / Wazuh / Falco / CrowdSec style local checks: root-equivalent accounts, SSH policy, wildcard listeners, suspicious process command lines, cron persistence, SUID/SGID binaries, kernel hardening and Docker exposure. Reads /etc, /proc and process metadata directly.",
+            ))
+            .when_some(self.ha_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("ha-clip", "Host audit", body, cx))).child(mono_block(o))
+            })
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Local machine only. No agent, no shell commands, no network, no files changed."))
             .into_any_element()
     }
 
@@ -3079,6 +3748,11 @@ impl Toolkit {
             .into_any_element()
     }
 
+    fn run_rfid(&mut self, cx: &mut Context<Self>) {
+        self.rfid_out = Some(rfid::decode(&self.rfid_input));
+        cx.notify();
+    }
+
     fn run_jwt(&mut self, cx: &mut Context<Self>) {
         let mut lines = self.jwt_input.lines();
         let token = lines.next().unwrap_or("").to_string();
@@ -3694,9 +4368,8 @@ impl Render for Toolkit {
             self.focus.focus(window);
         }
         theme::set(theme::palette(self.settings.theme, self.settings.accent));
-        let (catalog, shown) = self.render_catalog(cx);
         let body = match &self.view {
-            View::Catalog => catalog,
+            View::Catalog => self.render_catalog(cx).0,
             View::Reverse(name, res) => self.render_reverse(name, res.as_ref(), cx),
             View::Analysis(res, tab) => self.render_analysis(res.as_ref(), *tab, cx),
             View::Chef => self.render_chef(cx),
@@ -3715,6 +4388,10 @@ impl Render for Toolkit {
             View::Exploit => self.render_exploit(cx),
             View::Recon => self.render_recon(cx),
             View::ThreatIntel => self.render_ti(cx),
+            View::SupplyChain => self.render_supply(cx),
+            View::HostAudit => self.render_hostaudit(cx),
+            View::Rfid => self.render_rfid(cx),
+            View::Sdr => self.render_sdr(cx),
             View::PortScan => self.render_scan(cx),
             View::WebDisco => self.render_web(cx),
             View::Fingerprint => self.render_fp(cx),
@@ -3725,12 +4402,14 @@ impl Render for Toolkit {
             View::Settings => self.render_settings(cx),
             View::Clippy => self.render_clippy(cx),
         };
-        let search = if self.query.is_empty() { "Type to filter . owner/repo Enter reverses".to_string() } else { format!("Filter: {}|  ({shown})", self.query) };
         let file = self.file.as_ref().and_then(|p| p.file_name()).map_or("no file (drop one here)".into(), |n| n.to_string_lossy().to_string());
 
         div()
+            .id("root")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .on_mouse_move(cx.listener(Self::sidebar_resize_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::sidebar_resize_end))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 if let Some(p) = paths.paths().first() {
                     this.set_file(p.clone(), cx);
@@ -3741,6 +4420,17 @@ impl Render for Toolkit {
             .bg(rgb(th().bg0))
             .text_color(rgb(th().text))
             .child(self.render_sidebar(cx))
+            .child(
+                div()
+                    .id("sidebar-splitter")
+                    .flex_none()
+                    .w(px(5.))
+                    .h_full()
+                    .bg(rgb(th().border))
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .hover(|d| d.bg(rgb(th().accent)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::sidebar_resize_start)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -3765,7 +4455,7 @@ impl Render for Toolkit {
                             .when(self.updates.as_ref().is_some_and(|u| u.as_ref().is_ok_and(|s| s.update_available)), |d| {
                                 d.child(button("upd-badge", "Update available").bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.go(View::Updates, cx))))
                             })
-                            .child(div().flex_1().min_w(px(0.)).overflow_hidden().flex().justify_end().text_sm().text_color(rgb(th().muted)).child(search)),
+                            .child(div().flex_1()),
                     )
                     .when_some(self.status.clone(), |d, s| d.child(div().px_4().py_1().text_sm().bg(rgb(th().warn_bg)).text_color(rgb(th().warn)).child(s)))
                     .child(body),
