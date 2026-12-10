@@ -724,7 +724,8 @@ impl Exfat {
             if ty == 0 {
                 break;
             }
-            if ty == 0x85 {
+            if ty == 0x85 || ty == 0x05 {
+                let deleted = ty == 0x05;
                 let sec = data[i + 1] as usize;
                 if sec < 2 || i + 32 * (sec + 1) > data.len() {
                     i += 32;
@@ -733,13 +734,19 @@ impl Exfat {
                 let attrs = u16le(data, i + 4);
                 let mtime = exfat_time(u32le(data, i + 12));
                 let stream = i + 32;
+                let stream_ty = if deleted { 0x40 } else { 0xc0 };
+                let name_ty = if deleted { 0x41 } else { 0xc1 };
+                if data.get(stream) != Some(&stream_ty) {
+                    i += 32;
+                    continue;
+                }
                 let name_len = data[stream + 3] as usize;
                 let first = u32le(data, stream + 20);
                 let size = u64le(data, stream + 24);
                 let mut units = Vec::new();
                 for n in 0..sec.saturating_sub(1) {
                     let e = i + 32 * (n + 2);
-                    if data.get(e) == Some(&0xc1) {
+                    if data.get(e) == Some(&name_ty) {
                         for c in 0..15 {
                             units.push(u16le(data, e + 2 + c * 2));
                         }
@@ -750,15 +757,16 @@ impl Exfat {
                 let is_dir = attrs & 0x10 != 0;
                 if !name.is_empty() {
                     let full = if path.is_empty() { name.clone() } else { format!("{path}/{name}") };
+                    let shown = if deleted { format!("[deleted] {full}") } else { full.clone() };
                     out.push(Rec {
-                        path: full.clone(),
+                        path: shown,
                         size: size.min(u32::MAX as u64) as u32,
                         cluster: first,
                         dir: is_dir,
-                        deleted: false,
+                        deleted,
                         mtime,
                     });
-                    if is_dir && first >= 2 {
+                    if is_dir && first >= 2 && !deleted {
                         if let Some(child) = self.read_chain(img, first) {
                             self.walk(img, &child, full, depth + 1, out);
                         }
@@ -1183,6 +1191,33 @@ mod tests {
         assert!(text.contains("Size         5 bytes"), "{text}");
         assert!(text.contains("hello"), "{text}");
         let _ = std::fs::remove_file(p);
+    }
+
+    fn exfat_deleted_image() -> Vec<u8> {
+        let mut img = exfat_image();
+        let heap = 2 * 512usize;
+        // deleted file set: 0x05, stream 0x40, name 0x41
+        img[heap + 96] = 0x05;
+        img[heap + 97] = 2;
+        img[heap + 96 + 4..heap + 96 + 6].copy_from_slice(&0x20u16.to_le_bytes());
+        img[heap + 128] = 0x40;
+        img[heap + 128 + 3] = 4;
+        img[heap + 128 + 20..heap + 128 + 24].copy_from_slice(&3u32.to_le_bytes());
+        img[heap + 128 + 24..heap + 128 + 32].copy_from_slice(&4u64.to_le_bytes());
+        img[heap + 160] = 0x41;
+        for (i, c) in "GONE".encode_utf16().enumerate() {
+            img[heap + 162 + i * 2..heap + 164 + i * 2].copy_from_slice(&c.to_le_bytes());
+        }
+        img
+    }
+
+    #[test]
+    fn exfat_deleted_listing() {
+        let p = std::env::temp_dir().join(format!("rt-exfat-del-{}.img", std::process::id()));
+        std::fs::write(&p, exfat_deleted_image()).unwrap();
+        let lines = scan(&p).expect("scan");
+        let text = lines.join("\n");
+        assert!(text.contains("[deleted] GONE"), "{text}");
     }
 
     #[test]

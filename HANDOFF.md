@@ -83,7 +83,7 @@ env RUSTUP_TOOLCHAIN=stable \
 - Disk images: MBR and GPT partition tables, FAT12/16/32 listing with long names and deleted
   entries, ext2/3/4 directory traversal with inode numbers and mtime, and a file timeline
   (`app/src/disk.rs`). Deleted ext directory entries and unlinked inodes are listed with
-  size/mtime and free-inode noise filtered. exFAT directory sets and NTFS MFT records
+  size/mtime and free-inode noise filtered. exFAT directory sets (including deleted entries) and NTFS MFT records
   (`$FILE_NAME` paths, sizes, timestamps, deleted records) are also listed. NTFS MFT is read
   with a `$MFT` runlist pass, so fragmented MFT layouts are followed. `image | /inner/path`
   extracts a file from FAT, ext, exFAT or NTFS with a hex and text preview; `inode:N` recovers
@@ -182,8 +182,8 @@ The original list is complete. Continue with these, one per batch:
 4. Registry: transaction log replay (LOG1/LOG2), big-data value vectors, security descriptors.
 5. Cloud: AWS IAM users/MFA and access-key age; Azure inventory beyond NSG and storage.
 6. Sigma: sequence (`| near`) correlation is in; ordered sequence correlation remains.
-7. Disk: deeper NTFS deleted-file carving (record extraction by number is in), exFAT deleted
-   entries, ADS enumeration command.
+7. Disk: deeper NTFS deleted-file carving (record extraction by number is in), ADS
+   enumeration command.
 8. Memory: Volatility-style kernel profiles for a full process/token walk.
 
 ## First pass complete
