@@ -96,7 +96,7 @@ env RUSTUP_TOOLCHAIN=stable \
   paths, and unlinked/deleted key cells from an aligned cell carve (`app/src/registry.rs`),
   shown as an analysis tab for .hive/.dat files.
 - Live process/debugger: /proc list, maps, threads, fds, sockets and environment names, x86_64
-  ptrace attach with registers/bytes/stack, an RBP-chain call stack with module offsets,
+  ptrace attach with registers/bytes/stack, an RBP-chain call stack with module offsets and ELF symbols,
   one-shot software breakpoints with byte restoration, and single-step with per-instruction
   disassembly (`app/src/proc.rs`).
 - Fuzzing: black-box mutation runner with crash/timeout detection, output-fingerprint corpus

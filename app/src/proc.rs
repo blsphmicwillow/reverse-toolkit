@@ -395,19 +395,64 @@ fn stack_frames(pid: u32, mut rbp: u64) -> Vec<String> {
 fn module_for(pid: u32, addr: u64) -> String {
     let Ok(maps) = fs::read_to_string(format!("/proc/{pid}/maps")) else { return String::new() };
     for line in maps.lines() {
-        let mut f = line.split_whitespace();
-        let Some(range) = f.next() else { continue };
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let Some(range) = f.first() else { continue };
         let Some((a, b)) = range.split_once('-') else { continue };
         let (Ok(a), Ok(b)) = (u64::from_str_radix(a, 16), u64::from_str_radix(b, 16)) else { continue };
         if addr >= a && addr < b {
-            let path = line.split_whitespace().nth(5).unwrap_or("");
+            let path = f.get(5).copied().unwrap_or("");
             if path.is_empty() {
                 return format!("[anon {:#x}]", addr - a);
             }
-            return format!("{path}+{:#x}", addr - a);
+            let file_off = f.get(2).and_then(|x| u64::from_str_radix(x, 16).ok()).unwrap_or(0);
+            let base = format!("{path}+{:#x}", addr - a);
+            return match symbolize(path, addr, a, file_off) {
+                Some(sym) => format!("{base}  {sym}"),
+                None => base,
+            };
         }
     }
     String::new()
+}
+
+/// Resolve an address inside a mapped ELF to the nearest symbol using the on-disk file.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn symbolize(path: &str, addr: u64, map_start: u64, map_off: u64) -> Option<String> {
+    let data = fs::read(path).ok()?;
+    if data.len() > (128 << 20) {
+        return None;
+    }
+    let elf = goblin::elf::Elf::parse(&data).ok()?;
+    let bias = if elf.header.e_type == goblin::elf::header::ET_DYN { map_start.saturating_sub(map_off) } else { 0 };
+    let rel = addr.checked_sub(bias)?;
+    let mut best: Option<(u64, String)> = None;
+    for sym in elf.syms.iter() {
+        if sym.st_value == 0 || sym.st_value > rel {
+            continue;
+        }
+        if sym.st_size > 0 && rel >= sym.st_value + sym.st_size {
+            continue;
+        }
+        if let Some(name) = elf.strtab.get_at(sym.st_name) {
+            if !name.is_empty() && best.as_ref().map_or(true, |(v, _)| sym.st_value > *v) {
+                best = Some((sym.st_value, name.to_string()));
+            }
+        }
+    }
+    for sym in elf.dynsyms.iter() {
+        if sym.st_value == 0 || sym.st_value > rel {
+            continue;
+        }
+        if sym.st_size > 0 && rel >= sym.st_value + sym.st_size {
+            continue;
+        }
+        if let Some(name) = elf.dynstrtab.get_at(sym.st_name) {
+            if !name.is_empty() && best.as_ref().map_or(true, |(v, _)| sym.st_value > *v) {
+                best = Some((sym.st_value, name.to_string()));
+            }
+        }
+    }
+    best.filter(|(v, _)| rel - *v <= 0x2000).map(|(v, name)| format!("{name}+{:#x}", rel - v))
 }
 
 pub fn read_mem(pid: u32, addr: u64, len: usize) -> Result<Vec<String>, String> {
@@ -476,6 +521,9 @@ mod tests {
         let mut child = Command::new("sleep").arg("5").spawn().expect("spawn sleep");
         std::thread::sleep(std::time::Duration::from_millis(200));
         let out = attach(child.id()).expect("attach child");
+        for line in &out {
+            println!("{line}");
+        }
         assert!(out.iter().any(|l| l.contains("RIP")));
         assert!(out.iter().any(|l| l.contains("Detached")));
         assert!(out.iter().any(|l| l.contains("Call stack")));
