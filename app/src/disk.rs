@@ -233,6 +233,41 @@ fn fs_at(img: &mut Image, start: u64, size: u64, lines: &mut Vec<String>, idx: u
     }
 }
 
+fn runlist(d: &[u8], mut p: usize) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    let mut lcn = 0i64;
+    for _ in 0..1024 {
+        let Some(&h) = d.get(p) else { break };
+        if h == 0 {
+            break;
+        }
+        p += 1;
+        let len_size = (h & 0x0f) as usize;
+        let off_size = (h >> 4) as usize;
+        if len_size == 0 || len_size > 8 || off_size > 8 {
+            break;
+        }
+        let mut len = 0u64;
+        for i in 0..len_size {
+            len |= (*d.get(p + i).unwrap_or(&0) as u64) << (i * 8);
+        }
+        p += len_size;
+        let mut off = 0i64;
+        for i in 0..off_size {
+            off |= (*d.get(p + i).unwrap_or(&0) as i64) << (i * 8);
+        }
+        if off_size > 0 && (off & (1 << (off_size * 8 - 1))) != 0 {
+            off |= -1 << (off_size * 8);
+        }
+        p += off_size;
+        lcn += off;
+        if lcn >= 0 {
+            out.push((lcn as u64, len));
+        }
+    }
+    out
+}
+
 struct Ntfs {
     bps: u64,
     cluster_size: u64,
@@ -271,14 +306,25 @@ impl Ntfs {
     }
 
     fn records(&self, img: &mut Image, start: u64, max: usize) -> Vec<(String, NtfsRec)> {
-        let mft = start + self.mft_lcn * self.cluster_size;
+        let data = self.mft_data(img, start);
         let mut raw = Vec::new();
-        for i in 0..max {
-            let off = mft + i as u64 * self.record_size as u64;
-            let Some(r) = img.read(off, self.record_size) else { break };
-            if let Some(mut rec) = self.record(&r) {
-                rec.rec_no = i as u32;
-                raw.push(rec);
+        if data.len() >= self.record_size {
+            for i in 0..max.min(data.len() / self.record_size) {
+                let r = &data[i * self.record_size..(i + 1) * self.record_size];
+                if let Some(mut rec) = self.record(r) {
+                    rec.rec_no = i as u32;
+                    raw.push(rec);
+                }
+            }
+        } else {
+            let mft = start + self.mft_lcn * self.cluster_size;
+            for i in 0..max {
+                let off = mft + i as u64 * self.record_size as u64;
+                let Some(r) = img.read(off, self.record_size) else { break };
+                if let Some(mut rec) = self.record(&r) {
+                    rec.rec_no = i as u32;
+                    raw.push(rec);
+                }
             }
         }
         let map: std::collections::HashMap<u32, usize> = raw.iter().enumerate().map(|(i, r)| (r.rec_no, i)).collect();
@@ -307,10 +353,47 @@ impl Ntfs {
         out
     }
 
-    fn record(&self, raw: &[u8]) -> Option<NtfsRec> {
-        if raw.get(..4)? != b"FILE" {
-            return None;
+    fn mft_data(&self, img: &mut Image, start: u64) -> Vec<u8> {
+        let mft = start + self.mft_lcn * self.cluster_size;
+        let Some(raw) = img.read(mft, self.record_size) else { return Vec::new() };
+        let Some(fixed) = self.fixup(&raw) else { return Vec::new() };
+        let attrs = u16le(&fixed, 20) as usize;
+        let mut p = attrs;
+        while p + 8 <= fixed.len() {
+            let ty = u32le(&fixed, p);
+            if ty == 0xffff_ffff {
+                break;
+            }
+            let len = u32le(&fixed, p + 4) as usize;
+            if len < 8 || p + len > fixed.len() {
+                break;
+            }
+            if ty == 0x80 && fixed[p + 8] != 0 && fixed[p + 9] == 0 {
+                let roff = u16le(&fixed, p + 32) as usize;
+                let runs = runlist(&fixed[p..p + len], roff);
+                let mut out = Vec::new();
+                for (lcn, count) in runs {
+                    if count == 0 {
+                        continue;
+                    }
+                    let off = start + lcn * self.cluster_size;
+                    if let Some(b) = img.read(off, (count * self.cluster_size).min(32 << 20) as usize) {
+                        out.extend_from_slice(&b);
+                    }
+                    if out.len() > (32 << 20) {
+                        break;
+                    }
+                }
+                if !out.is_empty() {
+                    return out;
+                }
+            }
+            p += len;
         }
+        Vec::new()
+    }
+
+    fn fixup(&self, raw: &[u8]) -> Option<Vec<u8>> {
         let mut rec = raw.to_vec();
         let usa_off = u16le(&rec, 4) as usize;
         let usa_count = u16le(&rec, 6) as usize;
@@ -329,6 +412,14 @@ impl Ntfs {
             let src = [rec[usa_off + i * 2], rec[usa_off + i * 2 + 1]];
             rec[end - 2..end].copy_from_slice(&src);
         }
+        Some(rec)
+    }
+
+    fn record(&self, raw: &[u8]) -> Option<NtfsRec> {
+        if raw.get(..4)? != b"FILE" {
+            return None;
+        }
+        let rec = self.fixup(raw)?;
         let flags = u16le(&rec, 22);
         let in_use = flags & 1 != 0;
         let is_dir = flags & 2 != 0;
@@ -846,6 +937,12 @@ mod tests {
         let p = partitions(&mut img);
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].start, 2048 * 512);
+    }
+
+    #[test]
+    fn ntfs_runlist() {
+        assert_eq!(runlist(&[0x11, 0x02, 0x03, 0x00], 0), vec![(3, 2)]);
+        assert_eq!(runlist(&[0x11, 0x01, 0x05, 0x11, 0x02, 0x01, 0x00], 0), vec![(5, 1), (6, 2)]);
     }
 
     #[test]
