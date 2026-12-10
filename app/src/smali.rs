@@ -469,9 +469,12 @@ fn java_body(m: &SmaliMethod) -> Vec<String> {
     structure_forward_ifs(out)
 }
 
-/// Turn `if (cond) goto L; body... L:` into a Java `if (!(cond)) { body }` block when the
-/// body has no labels or other gotos. Other control flow is left in the linear label form.
+/// Turn simple forward branches into Java blocks. Supports `if (cond) { ... }` and the
+/// `if (cond) goto L1; then; goto L2; L1: else; L2:` if/else form. Everything else stays in
+/// the linear label form.
 fn structure_forward_ifs(lines: Vec<String>) -> Vec<String> {
+    let clean = |body: &[String]| !body.iter().any(|l| l.starts_with("label_") || l.contains(" goto ") || l.starts_with("if ("));
+    let at = |line: &str, text: &str| line == text;
     let mut out = Vec::new();
     let mut i = 0usize;
     while i < lines.len() {
@@ -487,7 +490,7 @@ fn structure_forward_ifs(lines: Vec<String>) -> Vec<String> {
             continue;
         };
         let target = target.trim_end_matches(';');
-        let Some(j) = (i + 1..lines.len()).find(|&j| lines[j] == format!("{target}:")) else {
+        let Some(j) = (i + 1..lines.len()).find(|&j| at(&lines[j], &format!("{target}:"))) else {
             out.push(line.clone());
             i += 1;
             continue;
@@ -497,8 +500,26 @@ fn structure_forward_ifs(lines: Vec<String>) -> Vec<String> {
             i += 1;
             continue;
         }
+        // if/else: then block, goto L2, L1:, else block, L2:
+        if let Some(k) = (i + 1..j).find(|&k| lines[k].starts_with("goto ")) {
+            let l2 = lines[k].trim_start_matches("goto ").trim_end_matches(';');
+            if let Some(l2_end) = (j + 1..lines.len()).find(|&x| at(&lines[x], &format!("{l2}:"))) {
+                let then_body = &lines[i + 1..k];
+                let else_body = &lines[j + 1..l2_end];
+                let target_refs = lines.iter().filter(|l| l.starts_with("goto ") && l.contains(target)).count();
+                if target_refs == 0 && clean(then_body) && clean(else_body) {
+                    out.push(format!("if ({cond}) {{"));
+                    out.extend(else_body.iter().map(|l| format!("  {l}")));
+                    out.push("} else {".into());
+                    out.extend(then_body.iter().map(|l| format!("  {l}")));
+                    out.push("}".into());
+                    i = l2_end;
+                    continue;
+                }
+            }
+        }
         let body = &lines[i + 1..j];
-        if body.iter().any(|l| l.starts_with("label_") || l.contains(" goto ") || l.starts_with("if (")) {
+        if !clean(body) {
             out.push(line.clone());
             i += 1;
             continue;
@@ -679,6 +700,25 @@ mod tests {
         assert_eq!(branch_offset("v0, +7"), Some(7));
         assert_eq!(branch_offset("v0, -5"), Some(-5));
         assert_eq!(branch_offset("+7"), Some(7));
+    }
+
+    #[test]
+    fn structures_if_else() {
+        let lines = vec![
+            "if (v0 == 0) goto label_0008;".into(),
+            "v1 = 1;".into(),
+            "goto label_000a;".into(),
+            "label_0008:".into(),
+            "v1 = 2;".into(),
+            "label_000a:".into(),
+            "return;".into(),
+        ];
+        let out = structure_forward_ifs(lines).join("\n");
+        assert!(out.contains("if (v0 == 0) {"), "{out}");
+        assert!(out.contains("  v1 = 2;"), "{out}");
+        assert!(out.contains("} else {"), "{out}");
+        assert!(out.contains("  v1 = 1;"), "{out}");
+        assert!(out.contains("label_000a:"), "{out}");
     }
 
     #[test]
