@@ -19,6 +19,8 @@ rustfft = "6"
 # Android DEX parsing and Dalvik disassembly, both pure Rust.
 dex = "0.5"
 dalvik = "0.2"
+# XML and binary property lists (macOS/iOS plists and backup manifests).
+plist = "1"
 # Clippy sound effects (OGG Vorbis), played through the OS audio device
 rodio = { version = "0.23", default-features = false, features = ["playback", "vorbis"] }
 goblin = "0.10"

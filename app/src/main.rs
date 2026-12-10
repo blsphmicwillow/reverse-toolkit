@@ -18,6 +18,7 @@ mod hostaudit;
 mod osint;
 mod numbase;
 mod pem;
+mod plistscan;
 mod proc;
 mod uuid;
 mod oauth;
@@ -118,6 +119,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "Disk image / filesystem", desc: "MBR and GPT partition tables, FAT12/16/32 directory listing, long names, deleted entries and a file timeline.", group: "Forensics", key: "disk" },
     Builtin { name: "Memory image", desc: "Raw, crash-dump and ELF-core scanner for PE/ELF modules, process paths and high-signal strings.", group: "Forensics", key: "memory" },
     Builtin { name: "Process / debugger", desc: "Live /proc process list, maps, threads, fds and sockets; read-only ptrace attach with registers, RIP and stack.", group: "Forensics", key: "proc" },
+    Builtin { name: "Plist / iOS backup", desc: "XML and binary plists, key rendering, Manifest.db inventory and MVT-style suspicious paths.", group: "Mobile", key: "plist" },
     Builtin { name: "SDR / IQ analyser", desc: "Read cu8, cs8, cs16, cf32 and WAV IQ captures: FFT carriers, occupied bandwidth, spectrum, waterfall and modulation hints.", group: "Hardware", key: "sdr" },
     Builtin { name: "RFID decoder (Proxmark)", desc: "Decode EM4100, HID Wiegand 26/34 and Mifare/DESFire UIDs from raw bits or hex.", group: "Hardware", key: "rfid" },
     Builtin { name: "OSINT location (cameras)", desc: "Reverse geocode and nearby surveillance / ALPR cameras.", group: "OSINT and live data", key: "osint" },
@@ -125,7 +127,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "Fuzzer", desc: "Black-box mutation fuzzer: spawn a target, detect crashes/timeouts, deduplicate and save triggering inputs.", group: "Exploitation", key: "fuzz" },
 ];
 
-const BUILTIN_GROUPS: &[&str] = &["Analysis", "Encoding and crypto", "Network", "Supply chain", "Blue team", "Forensics", "Hardware", "OSINT and live data", "Exploitation"];
+const BUILTIN_GROUPS: &[&str] = &["Analysis", "Encoding and crypto", "Network", "Supply chain", "Blue team", "Forensics", "Mobile", "Hardware", "OSINT and live data", "Exploitation"];
 
 fn builtin_matches(b: &Builtin, q: &str) -> bool {
     q.is_empty() || b.name.to_lowercase().contains(q) || b.desc.to_lowercase().contains(q) || b.group.to_lowercase().contains(q)
@@ -329,6 +331,7 @@ enum View {
     Memory,
     Proc,
     Fuzz,
+    Plist,
     Coverage,
     Updates,
     Settings,
@@ -413,6 +416,10 @@ struct Toolkit {
     fuzz_out: Option<Vec<String>>,
     fuzz_busy: bool,
     _fuzz_job: Option<Task<()>>,
+    plist_input: String,
+    plist_out: Option<Vec<String>>,
+    plist_busy: bool,
+    _plist_job: Option<Task<()>>,
     crypto_input: String,
     crypto_out: Option<Vec<String>>,
     jwt_input: String,
@@ -623,6 +630,10 @@ impl Toolkit {
             fuzz_out: None,
             fuzz_busy: false,
             _fuzz_job: None,
+            plist_input: String::new(),
+            plist_out: None,
+            plist_busy: false,
+            _plist_job: None,
             crypto_input: String::new(),
             crypto_out: None,
             jwt_input: String::new(),
@@ -774,6 +785,7 @@ impl Toolkit {
             "memory" => self.go(View::Memory, cx),
             "proc" => self.go(View::Proc, cx),
             "fuzz" => self.go(View::Fuzz, cx),
+            "plist" => self.go(View::Plist, cx),
             "term" => {
                 self.term.open();
                 self.term_tick(cx);
@@ -1165,6 +1177,32 @@ impl Toolkit {
         }));
     }
 
+    fn start_plist(&mut self, cx: &mut Context<Self>) {
+        if self.plist_busy {
+            return;
+        }
+        let input = self.plist_input.trim().to_string();
+        if input.is_empty() {
+            self.plist_out = Some(vec!["Enter a plist, Manifest.db or iOS backup directory.".into()]);
+            return cx.notify();
+        }
+        self.plist_busy = true;
+        self.plist_out = Some(vec![format!("Reading {input}...")]);
+        cx.notify();
+        self._plist_job = Some(cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { plistscan::scan(std::path::Path::new(&input)) }).await;
+            this.update(cx, |this, cx| {
+                this.plist_busy = false;
+                this.plist_out = Some(match res {
+                    Ok(lines) => lines,
+                    Err(e) => vec![e],
+                });
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn start_crack(&mut self, cx: &mut Context<Self>) {
         let target = self.crack_input.trim().to_string();
         if target.is_empty() {
@@ -1222,6 +1260,7 @@ impl Toolkit {
             View::Memory => Some(&mut self.mem_input),
             View::Proc => Some(&mut self.proc_input),
             View::Fuzz => Some(&mut self.fuzz_input),
+            View::Plist => Some(&mut self.plist_input),
             View::Clippy => Some(&mut self.clippy_input),
             _ => None,
         };
@@ -1271,8 +1310,9 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Memory) => return self.start_mem(cx),
             "enter" if matches!(self.view, View::Proc) => return self.start_proc(cx),
             "enter" if matches!(self.view, View::Fuzz) => return self.start_fuzz(cx),
+            "enter" if matches!(self.view, View::Plist) => return self.start_plist(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Memory | View::Proc | View::Fuzz | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Memory | View::Proc | View::Fuzz | View::Plist | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -2883,6 +2923,32 @@ impl Toolkit {
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("fuzz-clip", "Fuzzing", body, cx))).child(mono_block(o))
             })
             .child(div().text_xs().text_color(rgb(th().dim)).child("Crashes are saved under /tmp/opencode/fuzz-crashes. No coverage feedback; use AFL++/LibAFL for coverage-guided runs."))
+            .into_any_element()
+    }
+
+    fn render_plist(&self, cx: &mut Context<Self>) -> AnyElement {
+        let run_label = if self.plist_busy { "Reading..." } else { "Read (Enter)" };
+        div()
+            .id("plist")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().child(self.back(cx)).child(button("run-plist", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_plist(cx)))))
+            .child(div().text_lg().child("Plist / iOS backup (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child(
+                "libimobiledevice / MVT read side: XML and binary property lists, key/value rendering, a Manifest.db inventory of domains and paths, and MVT-style indicators for profiles, SMS, keychain, jailbreak tooling and suspicious app domains.",
+            ))
+            .child(heading("Plist, Manifest.db or backup directory - type or Ctrl+V, then Enter"))
+            .child(mono_block(vec![format!("{}|", self.plist_input)]))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: Info.plist   Manifest.plist   Manifest.db   /path/to/MobileSync/Backup/<udid>"))
+            .when_some(self.plist_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("plist-clip", "Plist / backup", body, cx))).child(mono_block(o))
+            })
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Read-only. Encrypted backup files are not decrypted; only the Manifest.db metadata is read."))
             .into_any_element()
     }
 
@@ -4762,6 +4828,7 @@ impl Render for Toolkit {
             View::Memory => self.render_mem(cx),
             View::Proc => self.render_proc(cx),
             View::Fuzz => self.render_fuzz(cx),
+            View::Plist => self.render_plist(cx),
             View::PortScan => self.render_scan(cx),
             View::WebDisco => self.render_web(cx),
             View::Fingerprint => self.render_fp(cx),

@@ -81,6 +81,8 @@ env RUSTUP_TOOLCHAIN=stable \
   read-only x86_64 ptrace attach with registers, bytes at RIP and stack (`app/src/proc.rs`).
 - Fuzzing: black-box mutation runner with crash/timeout detection, deduplication and saved
   triggering inputs (`app/src/fuzz.rs`).
+- Plists and iOS backups: XML/binary plists, key rendering, Manifest.db inventory and MVT-style
+  indicators (`app/src/plistscan.rs`).
 - Existing utilities: CyberChef pipeline, hash cracker, RSA attacks, exploit kit, port scan, web
   discovery, fingerprint, TLS, JWT, hash ID, base/checksum/UUID/PEM/CIDR/epoch, flights, OSINT
   cameras, threat intel, Arch/Kali terminal.
@@ -98,8 +100,8 @@ push, update this file.
    single-step.
 5. DONE: black-box mutation fuzzing with crash/timeout capture. Next add coverage feedback and
    input minimization.
-6. iOS/macOS: XML and binary plist, iOS backup `Manifest.db`/`Info.plist`, suspicious config
-   profiles (MVT/libimobiledevice side).
+6. DONE: plist rendering and Manifest.db inventory. Next add encrypted-backup metadata and
+   more MVT indicators.
 7. Web scanning: active low-impact checks (security headers, cookies, CORS, methods, exposed
    files, TLS), Nuclei-style templates (ZAP/Nuclei side).
 8. Sigma: rule parser and event matcher over the EVTX timeline.
