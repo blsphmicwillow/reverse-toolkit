@@ -92,6 +92,8 @@ env RUSTUP_TOOLCHAIN=stable \
 - Symbolic solver: u8/u16/u32/u64 bit-vector constraints with add/sub/mul/bitwise/shift,
   comparisons and boolean conditions over the pure-Rust varisat SAT backend
   (`app/src/symbolic.rs`). This is the constraint core; a binary symbolic executor is next.
+- Pcap depth: TCP payloads and stream previews, HTTP detail, ICMP/DHCP/ARP and a small
+  Suricata-style alert set (`app/src/pcap.rs`).
 - Existing utilities: CyberChef pipeline, hash cracker, RSA attacks, exploit kit, port scan, web
   discovery, fingerprint, TLS, JWT, hash ID, base/checksum/UUID/PEM/CIDR/epoch, flights, OSINT
   cameras, threat intel, Arch/Kali terminal.
@@ -118,8 +120,8 @@ push, update this file.
    (PBKDF2/scrypt/Argon2) and certificate signing helpers.
 10. DONE: SAT-backed bit-vector constraint solver. Next lift the micro-emulator into a bounded
     symbolic executor and add taint.
-11. pcap depth: TCP stream reassembly, HTTP bodies, TLS certificates, ICMP/ARP/DHCP, IDS rules
-    (Wireshark/Zeek/Suricata side).
+11. DONE: TCP payload/stream summaries, HTTP detail, ICMP/ARP/DHCP and payload alerts. Next add
+    TLS certificate extraction and flow logs.
 12. Nmap service detection: version probes and OS hints on top of the port scanner.
 13. Metasploit payload encoders and staged payloads on top of the exploit kit.
 14. Cloud APIs: Prowler/ScoutSuite style checks when credentials are provided; keep offline IaC

@@ -13,6 +13,10 @@ pub struct Capture {
     pub packets: Vec<Packet>,
     pub convs: Vec<String>, // "a:pa -> b:pb  proto  N pkts  M bytes", most traffic first
     pub app: Vec<String>,   // deduplicated DNS / HTTP / TLS-SNI events, first-seen order
+    pub alerts: Vec<String>, // Suricata-style payload matches
+    pub http: Vec<String>,   // HTTP request/response detail and stream previews
+    pub icmp: Vec<String>,   // ICMP / ICMPv6 and ARP events
+    pub arp: Vec<String>,    // ARP observations and spoof alerts
     pub total: usize,
 }
 
@@ -145,6 +149,155 @@ fn app_layer(proto: u8, sp: u16, dp: u16, payload: &[u8]) -> Option<String> {
         6 => tls_sni(payload).or_else(|| http(payload)),
         _ => None,
     }
+}
+
+struct Inspect {
+    alert: Option<String>,
+    http: Option<String>,
+    icmp: Option<String>,
+    arp: Option<(String, String, String)>, // sender IP, sender MAC, target IP
+    tcp: Option<(String, Vec<u8>)>,
+}
+
+fn l3(link: u32, f: &[u8]) -> Option<(u16, &[u8])> {
+    match link {
+        LINK_ETHERNET if f.len() >= 14 => Some((u16::from_be_bytes([f[12], f[13]]), &f[14..])),
+        LINK_LINUX_SLL if f.len() >= 16 => Some((u16::from_be_bytes([f[14], f[15]]), &f[16..])),
+        LINK_RAW if !f.is_empty() => Some((if f[0] >> 4 == 6 { 0x86dd } else { 0x0800 }, f)),
+        _ => None,
+    }
+}
+
+fn inspect(link: u32, f: &[u8]) -> Inspect {
+    let mut out = Inspect { alert: None, http: None, icmp: None, arp: None, tcp: None };
+    let Some((ethertype, ip)) = l3(link, f) else { return out };
+    if ethertype == 0x0806 && ip.len() >= 28 {
+        let op = u16::from_be_bytes([ip[6], ip[7]]);
+        let sha = ip[8..14].iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":");
+        let spa = ipv4(&ip[14..18]);
+        let tpa = ipv4(&ip[24..28]);
+        out.icmp = Some(format!("ARP  {}  {spa} -> {tpa}  {}", if op == 1 { "request" } else { "reply" }, sha));
+        out.arp = Some((spa, sha, tpa));
+        return out;
+    }
+    let (proto, src, dst, l4) = match ethertype {
+        0x0800 if ip.len() >= 20 => {
+            let ihl = (ip[0] & 0x0f) as usize * 4;
+            let total = (be16(ip, 2).unwrap_or(0) as usize).clamp(ihl.min(ip.len()), ip.len());
+            (ip[9], ipv4(&ip[12..16]), ipv4(&ip[16..20]), ip.get(ihl..total).unwrap_or(&[]))
+        }
+        0x86dd if ip.len() >= 40 => (ip[6], ipv6(&ip[8..24]), ipv6(&ip[24..40]), ip.get(40..).unwrap_or(&[])),
+        _ => return out,
+    };
+    match proto {
+        1 | 58 if !l4.is_empty() => {
+            let ty = l4[0];
+            let code = l4.get(1).copied().unwrap_or(0);
+            let name = match (proto, ty) {
+                (1, 0) => "ICMP echo reply",
+                (1, 8) => "ICMP echo request",
+                (1, 3) => "ICMP unreachable",
+                (58, 128) => "ICMPv6 echo request",
+                (58, 129) => "ICMPv6 echo reply",
+                _ => "ICMP",
+            };
+            out.icmp = Some(format!("{name}  {src} -> {dst}  type {ty} code {code}"));
+        }
+        6 if l4.len() >= 20 => {
+            let sp = u16::from_be_bytes([l4[0], l4[1]]);
+            let dp = u16::from_be_bytes([l4[2], l4[3]]);
+            let off = ((l4[12] >> 4) as usize * 4).max(20);
+            let payload = l4.get(off..).unwrap_or(&[]);
+            let key = if format!("{src}:{sp}") <= format!("{dst}:{dp}") {
+                format!("{src}:{sp} <-> {dst}:{dp}")
+            } else {
+                format!("{dst}:{dp} <-> {src}:{sp}")
+            };
+            if !payload.is_empty() {
+                out.tcp = Some((key, payload.to_vec()));
+                out.http = http_detail(payload);
+                out.alert = ids(payload, &src, &dst, dp);
+            }
+        }
+        17 if l4.len() >= 8 => {
+            let sp = u16::from_be_bytes([l4[0], l4[1]]);
+            let dp = u16::from_be_bytes([l4[2], l4[3]]);
+            if (sp == 67 || sp == 68 || dp == 67 || dp == 68) && l4.len() >= 240 {
+                let op = l4[0];
+                let hops = l4[3];
+                let xid = u32::from_be_bytes([l4[4], l4[5], l4[6], l4[7]]);
+                let mac = &l4[28..34];
+                let mut host = String::new();
+                let mut opt = 240usize;
+                while opt < l4.len() {
+                    let code = l4[opt];
+                    if code == 255 {
+                        break;
+                    }
+                    let len = *l4.get(opt + 1).unwrap_or(&0) as usize;
+                    let data = l4.get(opt + 2..opt + 2 + len).unwrap_or(&[]);
+                    if code == 12 {
+                        host = String::from_utf8_lossy(data).into_owned();
+                    }
+                    opt += 2 + len;
+                }
+                out.icmp = Some(format!(
+                    "DHCP  {}  xid {xid:#x}  hops {hops}  {}  host {host}",
+                    if op == 1 { "request" } else { "reply" },
+                    mac.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
+                ));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn http_detail(p: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(&p[..p.len().min(4096)]);
+    let first = text.lines().next()?;
+    let is_req = ["GET ", "POST ", "PUT ", "DELETE ", "HEAD ", "OPTIONS ", "PATCH ", "CONNECT "].iter().any(|m| first.starts_with(m));
+    let is_res = first.starts_with("HTTP/");
+    if !is_req && !is_res {
+        return None;
+    }
+    let head = text.split("\r\n\r\n").next().unwrap_or(&text);
+    let host = head.lines().find_map(|l| l.strip_prefix("Host:")).unwrap_or("").trim();
+    let ua = head.lines().find_map(|l| l.strip_prefix("User-Agent:")).unwrap_or("").trim();
+    let ctype = head.lines().find_map(|l| l.strip_prefix("Content-Type:")).unwrap_or("").trim();
+    let auth = head.lines().find_map(|l| l.strip_prefix("Authorization:")).map(|_| "<redacted>").unwrap_or("");
+    let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+    Some(format!(
+        "HTTP  {}  host {host}  ua {}  type {ctype}  body {} B{}",
+        first.chars().take(80).collect::<String>(),
+        ua.chars().take(60).collect::<String>(),
+        body.len(),
+        if auth.is_empty() { String::new() } else { format!("  auth {auth}") }
+    ))
+}
+
+fn ids(payload: &[u8], src: &str, dst: &str, dport: u16) -> Option<String> {
+    let l = String::from_utf8_lossy(&payload[..payload.len().min(4096)]).to_ascii_lowercase();
+    let rules: &[(&str, &str)] = &[
+        ("sqlmap", "scanner user-agent"),
+        ("nikto", "scanner user-agent"),
+        ("nmap", "scanner user-agent"),
+        ("masscan", "scanner user-agent"),
+        ("union select", "SQL injection keyword"),
+        ("../", "path traversal"),
+        ("/etc/passwd", "local file read"),
+        ("cmd.exe", "Windows shell"),
+        ("powershell -enc", "encoded PowerShell"),
+        ("wget http", "remote download"),
+        ("curl http", "remote download"),
+        ("base64 -d", "base64 payload"),
+        ("eval(", "dynamic code"),
+        ("<script>", "script injection"),
+        ("%00", "null byte"),
+        ("shell.php", "webshell path"),
+        (".git/config", "Git config probe"),
+    ];
+    rules.iter().find(|(pat, _)| l.contains(pat)).map(|(pat, why)| format!("Suricata  {why} ({pat})  {src} -> {dst}:{dport}"))
 }
 
 struct Rdr<'a> {
@@ -307,6 +460,14 @@ pub fn parse(data: &[u8], max_packets: usize) -> Result<Capture, String> {
     let mut convs: HashMap<String, (usize, usize)> = HashMap::new();
     let mut app = Vec::new();
     let mut seen_app: HashSet<String> = HashSet::new();
+    let mut alerts = Vec::new();
+    let mut seen_alert: HashSet<String> = HashSet::new();
+    let mut http = Vec::new();
+    let mut seen_http: HashSet<String> = HashSet::new();
+    let mut icmp = Vec::new();
+    let mut arp = Vec::new();
+    let mut arp_map: HashMap<String, String> = HashMap::new();
+    let mut streams: HashMap<String, Vec<u8>> = HashMap::new();
     for (i, (lt, f)) in frames.iter().enumerate() {
         let (summary, key, event) = decode(*lt, f);
         if let Some(k) = key {
@@ -319,14 +480,65 @@ pub fn parse(data: &[u8], max_packets: usize) -> Result<Capture, String> {
                 app.push(ev);
             }
         }
+        let ins = inspect(*lt, f);
+        if let Some(a) = ins.alert {
+            if alerts.len() < 500 && seen_alert.insert(a.clone()) {
+                alerts.push(a);
+            }
+        }
+        if let Some(h) = ins.http {
+            if http.len() < 400 && seen_http.insert(h.clone()) {
+                http.push(h);
+            }
+        }
+        if let Some(i) = ins.icmp {
+            if icmp.len() < 300 {
+                icmp.push(i);
+            }
+        }
+        if let Some((ip, mac, target)) = ins.arp {
+            if let Some(prev) = arp_map.get(&ip) {
+                if prev != &mac && alerts.len() < 500 {
+                    let a = format!("ARP spoof  {ip} was {prev}, now {mac}  -> {target}");
+                    if seen_alert.insert(a.clone()) {
+                        alerts.push(a);
+                    }
+                }
+            }
+            arp_map.insert(ip.clone(), mac.clone());
+            if arp.len() < 300 {
+                arp.push(format!("{ip}  {mac}  -> {target}"));
+            }
+        }
+        if let Some((stream, payload)) = ins.tcp {
+            let e = streams.entry(stream).or_default();
+            e.extend_from_slice(&payload);
+            if e.len() > (1 << 20) {
+                e.truncate(1 << 20);
+            }
+        }
         if packets.len() < max_packets {
             packets.push(Packet { no: i + 1, summary });
         }
     }
+    let mut http_streams = Vec::new();
+    for (key, data) in streams.iter() {
+        if data.is_empty() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&data[..data.len().min(2048)]);
+        if text.starts_with("GET ") || text.starts_with("POST ") || text.starts_with("HTTP/") {
+            http_streams.push(format!("STREAM  {key}  {} B  {}", data.len(), text.lines().next().unwrap_or("").chars().take(100).collect::<String>()));
+        }
+        if http_streams.len() >= 200 {
+            break;
+        }
+    }
+    http.extend(http_streams);
     let mut convs: Vec<(String, (usize, usize))> = convs.into_iter().collect();
     convs.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
     let convs = convs.into_iter().take(200).map(|(k, (n, bytes))| format!("{k}   {n} pkts  {bytes} B")).collect();
-    Ok(Capture { link: link_name(link), packets, convs, app, total: frames.len() })
+    Ok(Capture { link: link_name(link), packets, convs, app, alerts, http, icmp, arp, total: frames.len() })
 }
 
 #[cfg(test)]
@@ -456,6 +668,54 @@ mod tests {
         println!("{} - {} packets", cap.link, cap.total);
         cap.app.iter().for_each(|l| println!("APP {l}"));
         cap.packets.iter().for_each(|p| println!("{:>4} {}", p.no, p.summary));
+    }
+
+    #[test]
+    fn http_detail_and_ids() {
+        let h = http_detail(b"POST /login HTTP/1.1\r\nHost: example.test\r\nUser-Agent: probe\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 6\r\n\r\nuser=a").unwrap();
+        assert!(h.contains("POST /login"));
+        assert!(h.contains("host example.test"));
+        assert!(ids(b"GET /../../etc/passwd HTTP/1.1", "10.0.0.1", "10.0.0.2", 80).is_some());
+        assert!(ids(b"GET /index.html HTTP/1.1", "10.0.0.1", "10.0.0.2", 80).is_none());
+    }
+
+    #[test]
+    fn arp_inspection() {
+        let mut f = vec![0u8; 14];
+        f[12..14].copy_from_slice(&[0x08, 0x06]);
+        let mut arp = vec![0u8; 28];
+        arp[6..8].copy_from_slice(&1u16.to_be_bytes()); // request
+        arp[8..14].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+        arp[14..18].copy_from_slice(&[10, 0, 0, 1]);
+        arp[18..24].copy_from_slice(&[0, 0, 0, 0, 0, 0]);
+        arp[24..28].copy_from_slice(&[10, 0, 0, 2]);
+        f.extend(arp);
+        let i = inspect(LINK_ETHERNET, &f);
+        assert!(i.arp.is_some());
+        assert!(i.icmp.unwrap().contains("ARP"));
+    }
+
+    #[test]
+    fn tcp_payload_inspection() {
+        let payload = b"GET /index.html HTTP/1.1\r\nHost: example.test\r\nUser-Agent: sqlmap\r\n\r\n";
+        let mut f = vec![0u8; 14];
+        f[12..14].copy_from_slice(&[0x08, 0x00]);
+        let mut ip = vec![0x45, 0, 0, 0, 0, 0, 0, 0, 64, 6, 0, 0];
+        ip.extend([10, 0, 0, 1]);
+        ip.extend([10, 0, 0, 2]);
+        let total = (20 + 20 + payload.len()) as u16;
+        ip[2..4].copy_from_slice(&total.to_be_bytes());
+        let mut tcp = vec![0x1f, 0x90, 0x00, 0x50];
+        tcp.extend([0u8; 8]);
+        tcp.extend([0x50, 0x18]);
+        tcp.extend([0u8; 6]);
+        ip.extend(tcp);
+        ip.extend(payload);
+        f.extend(ip);
+        let i = inspect(LINK_ETHERNET, &f);
+        assert!(i.tcp.is_some());
+        assert!(i.http.unwrap().contains("example.test"));
+        assert!(i.alert.unwrap().contains("scanner"));
     }
 
     #[test]

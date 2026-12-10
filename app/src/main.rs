@@ -2207,6 +2207,13 @@ impl Toolkit {
                             .when(!cap.app.is_empty(), |d| d.child(self.clippy_btn("clippy-pcap", "Network capture (DNS/HTTP/TLS)", cap.app.join("\n"), cx))),
                     )
                     .child(mono_block(if cap.app.is_empty() { vec!["(no DNS, HTTP or TLS ClientHello seen)".into()] } else { capped(&cap.app) }))
+                    .child(heading(format!("Suricata-style alerts ({})", cap.alerts.len())))
+                    .child(mono_block(if cap.alerts.is_empty() { vec!["(no payload rule matched)".into()] } else { capped(&cap.alerts) }))
+                    .child(heading(format!("HTTP detail and streams ({})", cap.http.len())))
+                    .child(mono_block(if cap.http.is_empty() { vec!["(no HTTP request, response or stream preview)".into()] } else { capped(&cap.http) }))
+                    .child(heading(format!("ICMP / DHCP / ARP ({})", cap.icmp.len())))
+                    .child(mono_block(if cap.icmp.is_empty() { vec!["(none)".into()] } else { capped(&cap.icmp) }))
+                    .when(!cap.arp.is_empty(), |d| d.child(heading(format!("ARP observations ({})", cap.arp.len()))).child(mono_block(capped(&cap.arp))))
                     .child(heading(format!("Conversations ({})", cap.convs.len())))
                     .child(mono_block(capped(&cap.convs)))
                     .child(heading("Packets"))
