@@ -85,6 +85,8 @@ env RUSTUP_TOOLCHAIN=stable \
   indicators (`app/src/plistscan.rs`).
 - Web security checks: headers, cookies, CORS, methods and sensitive paths with soft-404
   avoidance (`app/src/webcheck.rs`).
+- Sigma: YAML rule loader, field modifiers, boolean conditions and EVTX matching
+  (`app/src/sigma.rs`).
 - Existing utilities: CyberChef pipeline, hash cracker, RSA attacks, exploit kit, port scan, web
   discovery, fingerprint, TLS, JWT, hash ID, base/checksum/UUID/PEM/CIDR/epoch, flights, OSINT
   cameras, threat intel, Arch/Kali terminal.
@@ -105,7 +107,8 @@ push, update this file.
 6. DONE: plist rendering and Manifest.db inventory. Next add encrypted-backup metadata and
    more MVT indicators.
 7. DONE: low-impact web checks. Next add Nuclei-style template loading and TLS token checks.
-8. Sigma: rule parser and event matcher over the EVTX timeline.
+8. DONE: Sigma rule parser and EVTX matcher. Next add aggregations/timeframes and logsource
+   filtering.
 9. Crypto primitives: AES-GCM, ChaCha20-Poly1305, X25519, Ed25519, hashing/encodings
    (OpenSSL/libsodium job).
 10. Symbolic execution: a small bitvector solver and taint path over the emulator (angr/Z3/KLEE/

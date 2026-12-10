@@ -52,6 +52,7 @@ mod portscan;
 mod reverse;
 mod secrets;
 mod settings;
+mod sigma;
 mod smali;
 mod supply;
 mod terminal;
@@ -118,6 +119,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "SBOM / dependency audit", desc: "Build a CycloneDX SBOM from Cargo, npm, pip, Go, Maven, NuGet and OS package manifests, with offline advisory hints.", group: "Supply chain", key: "sbom" },
     Builtin { name: "IaC / cloud misconfig", desc: "Scan Dockerfiles, Compose, Kubernetes, Terraform and GitHub Actions for privileged containers, public storage and wildcard IAM.", group: "Supply chain", key: "iac" },
     Builtin { name: "Host audit", desc: "Endpoint checks: root accounts, SSH policy, wildcard listeners, suspicious processes, cron persistence, SUID binaries, kernel hardening and Docker exposure.", group: "Blue team", key: "host" },
+    Builtin { name: "Sigma rules", desc: "Load Sigma YAML rules and match them against an EVTX timeline.", group: "Blue team", key: "sigma" },
     Builtin { name: "Disk image / filesystem", desc: "MBR and GPT partition tables, FAT12/16/32 directory listing, long names, deleted entries and a file timeline.", group: "Forensics", key: "disk" },
     Builtin { name: "Memory image", desc: "Raw, crash-dump and ELF-core scanner for PE/ELF modules, process paths and high-signal strings.", group: "Forensics", key: "memory" },
     Builtin { name: "Process / debugger", desc: "Live /proc process list, maps, threads, fds and sockets; read-only ptrace attach with registers, RIP and stack.", group: "Forensics", key: "proc" },
@@ -335,6 +337,7 @@ enum View {
     Fuzz,
     Plist,
     WebCheck,
+    Sigma,
     Coverage,
     Updates,
     Settings,
@@ -427,6 +430,10 @@ struct Toolkit {
     wc_out: Option<Vec<String>>,
     wc_busy: bool,
     _wc_job: Option<Task<()>>,
+    sigma_input: String,
+    sigma_out: Option<Vec<String>>,
+    sigma_busy: bool,
+    _sigma_job: Option<Task<()>>,
     crypto_input: String,
     crypto_out: Option<Vec<String>>,
     jwt_input: String,
@@ -645,6 +652,10 @@ impl Toolkit {
             wc_out: None,
             wc_busy: false,
             _wc_job: None,
+            sigma_input: String::new(),
+            sigma_out: None,
+            sigma_busy: false,
+            _sigma_job: None,
             crypto_input: String::new(),
             crypto_out: None,
             jwt_input: String::new(),
@@ -798,6 +809,7 @@ impl Toolkit {
             "fuzz" => self.go(View::Fuzz, cx),
             "plist" => self.go(View::Plist, cx),
             "webcheck" => self.go(View::WebCheck, cx),
+            "sigma" => self.go(View::Sigma, cx),
             "term" => {
                 self.term.open();
                 self.term_tick(cx);
@@ -1238,6 +1250,29 @@ impl Toolkit {
         }));
     }
 
+    fn start_sigma(&mut self, cx: &mut Context<Self>) {
+        if self.sigma_busy {
+            return;
+        }
+        let spec = self.sigma_input.trim().to_string();
+        if spec.is_empty() {
+            self.sigma_out = Some(vec!["Enter: rules-directory | evtx-file".into()]);
+            return cx.notify();
+        }
+        self.sigma_busy = true;
+        self.sigma_out = Some(vec![format!("Loading Sigma rules from {spec}...")]);
+        cx.notify();
+        self._sigma_job = Some(cx.spawn(async move |this, cx| {
+            let lines = cx.background_executor().spawn(async move { sigma::scan(&spec) }).await;
+            this.update(cx, |this, cx| {
+                this.sigma_busy = false;
+                this.sigma_out = Some(lines);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn start_crack(&mut self, cx: &mut Context<Self>) {
         let target = self.crack_input.trim().to_string();
         if target.is_empty() {
@@ -1297,6 +1332,7 @@ impl Toolkit {
             View::Fuzz => Some(&mut self.fuzz_input),
             View::Plist => Some(&mut self.plist_input),
             View::WebCheck => Some(&mut self.wc_input),
+            View::Sigma => Some(&mut self.sigma_input),
             View::Clippy => Some(&mut self.clippy_input),
             _ => None,
         };
@@ -1348,8 +1384,9 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Fuzz) => return self.start_fuzz(cx),
             "enter" if matches!(self.view, View::Plist) => return self.start_plist(cx),
             "enter" if matches!(self.view, View::WebCheck) => return self.start_webcheck(cx),
+            "enter" if matches!(self.view, View::Sigma) => return self.start_sigma(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Memory | View::Proc | View::Fuzz | View::Plist | View::WebCheck | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Memory | View::Proc | View::Fuzz | View::Plist | View::WebCheck | View::Sigma | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -3013,6 +3050,32 @@ impl Toolkit {
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("wc-clip", "Web security checks", body, cx))).child(mono_block(o))
             })
             .child(div().text_xs().text_color(rgb(th().dim)).child("Only a handful of requests; no payloads, no brute force, no SQL injection tests."))
+            .into_any_element()
+    }
+
+    fn render_sigma(&self, cx: &mut Context<Self>) -> AnyElement {
+        let run_label = if self.sigma_busy { "Matching..." } else { "Match (Enter)" };
+        div()
+            .id("sigma")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().child(self.back(cx)).child(button("run-sigma", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_sigma(cx)))))
+            .child(div().text_lg().child("Sigma rules (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child(
+                "Load Sigma YAML rules from a directory and evaluate their selection, filter, modifier and boolean conditions against an EVTX timeline. Supports and/or/not, 1 of prefix*, all of prefix*, contains, startswith, endswith and re.",
+            ))
+            .child(heading("Rules directory | EVTX file - type or Ctrl+V, then Enter"))
+            .child(mono_block(vec![format!("{}|", self.sigma_input)]))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: ./sigma/rules | Security.evtx    ./sigma/rules (list rules only)"))
+            .when_some(self.sigma_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("sigma-clip", "Sigma matches", body, cx))).child(mono_block(o))
+            })
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Read-only: rules and logs stay local. Logsource selection is advisory in this pass."))
             .into_any_element()
     }
 
@@ -4894,6 +4957,7 @@ impl Render for Toolkit {
             View::Fuzz => self.render_fuzz(cx),
             View::Plist => self.render_plist(cx),
             View::WebCheck => self.render_webcheck(cx),
+            View::Sigma => self.render_sigma(cx),
             View::PortScan => self.render_scan(cx),
             View::WebDisco => self.render_web(cx),
             View::Fingerprint => self.render_fp(cx),
