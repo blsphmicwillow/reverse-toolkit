@@ -421,7 +421,7 @@ fn eval(expr: &Expr, rule: &Rule, e: &crate::evtx::Event) -> bool {
         Expr::AnyOf(prefix) => rule.selections.iter().filter(|(k, _)| k.starts_with(prefix)).any(|(_, v)| selection(v, e)),
         Expr::AllOf(prefix) => {
             let mut any = false;
-            for (k, v) in rule.selections.iter().filter(|(k, _)| k.starts_with(prefix)) {
+            for (_, v) in rule.selections.iter().filter(|(k, _)| k.starts_with(prefix)) {
                 any = true;
                 if !selection(v, e) {
                     return false;

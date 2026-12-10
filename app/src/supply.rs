@@ -699,7 +699,7 @@ fn compose(text: &str, f: &Path, fs: &mut Vec<Finding>) {
             add_f(fs, Sev::High, f, n, "compose-host-network", "shares the host network namespace");
         } else if l.starts_with("pid: host") || l.starts_with("ipc: host") {
             add_f(fs, Sev::High, f, n, "compose-host-namespace", "shares a host namespace");
-        } else if (l.starts_with("user: root") || l.starts_with("user: \"0\"")) {
+        } else if l.starts_with("user: root") || l.starts_with("user: \"0\"") {
             add_f(fs, Sev::High, f, n, "compose-root-user", "service runs as root");
         }
     }

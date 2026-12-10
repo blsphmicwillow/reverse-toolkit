@@ -252,7 +252,7 @@ fn signal_of(status: &std::process::ExitStatus) -> String {
 fn read_stderr(child: &mut std::process::Child) -> String {
     use std::io::Read;
     let mut s = String::new();
-    if let Some(mut e) = child.stderr.take() {
+    if let Some(e) = child.stderr.take() {
         let _ = e.take(4096).read_to_string(&mut s);
     }
     s

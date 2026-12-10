@@ -2,7 +2,7 @@
 //! and `dalvik` instruction decoder. This is the read side of JADX / Apktool / Androguard / GDA.
 
 use dalvik::decode::{decode_one, Error as DecodeError};
-use dalvik::{Instruction, PrettyPrint};
+use dalvik::PrettyPrint;
 use ::dex::{Dex, DexReader};
 use std::collections::HashMap;
 
