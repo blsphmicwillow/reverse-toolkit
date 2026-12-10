@@ -110,7 +110,9 @@ env RUSTUP_TOOLCHAIN=stable \
 - Cloud posture: offline AWS/GCP/Azure/Kubernetes/Docker credential and config audit plus a
   project key-material scan with redaction. Live AWS STS GetCallerIdentity and S3 ListBuckets
   use native SigV4, with S3 public-access-block posture for up to 20 buckets. Azure
-  client-credentials token exchange and subscription listing are also live (`app/src/cloud.rs`).
+  client-credentials token exchange and subscription listing are also live. GCP
+  authorized_user ADC uses the refresh-token flow for live project listing; service-account
+  JWT signing is the remaining GCP path (`app/src/cloud.rs`).
 - Existing utilities: CyberChef pipeline, hash cracker, RSA attacks, exploit kit, port scan, web
   discovery, fingerprint, TLS, JWT, hash ID, base/checksum/UUID/PEM/CIDR/epoch, flights, OSINT
   cameras, threat intel, Arch/Kali terminal.
@@ -143,7 +145,7 @@ push, update this file.
 13. DONE: XOR/base64 encoders and C/Python/PowerShell delivery formats. Next add staged
     payload assembly.
 14. DONE: offline cloud audit, live AWS SigV4 identity/S3 listing and live Azure subscriptions.
-    Next add live GCP service-account JWT signing and broader AWS posture checks.
+    Next add GCP service-account JWT signing and broader AWS posture checks.
 
 ## First pass complete
 

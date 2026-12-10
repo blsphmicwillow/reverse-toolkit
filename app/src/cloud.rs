@@ -333,6 +333,62 @@ pub fn live_azure() -> Vec<String> {
     lines
 }
 
+pub fn live_gcp() -> Vec<String> {
+    let path = std::env::var_os("GOOGLE_APPLICATION_CREDENTIALS").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/gcloud/application_default_credentials.json")));
+    let Some(path) = path else { return vec!["No GCP ADC path.".into()] };
+    let Ok(text) = fs::read_to_string(&path) else { return vec![format!("No GCP ADC file at {}", path.display())] };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return vec!["GCP ADC is not JSON.".into()] };
+    let kind = v["type"].as_str().unwrap_or("");
+    if kind == "service_account" {
+        return vec!["GCP ADC is a service_account; JWT RS256 signing is not implemented yet. Use an authorized_user ADC (gcloud auth application-default login) for the live project check.".into()];
+    }
+    if kind != "authorized_user" {
+        return vec![format!("Unsupported GCP ADC type {kind:?}.")];
+    }
+    let body = format!(
+        "client_id={}&client_secret={}&refresh_token={}&grant_type=refresh_token",
+        pe(v["client_id"].as_str().unwrap_or("")),
+        pe(v["client_secret"].as_str().unwrap_or("")),
+        pe(v["refresh_token"].as_str().unwrap_or(""))
+    );
+    let agent = crate::net::Client::new(Some(Duration::from_secs(20)));
+    let mut lines = vec!["GCP live projects (ADC authorized_user)".to_string()];
+    let token = match agent.run(|a| a.post("https://oauth2.googleapis.com/token").header("content-type", "application/x-www-form-urlencoded").send(body.as_str())) {
+        Ok(mut r) => {
+            let text = r.body_mut().with_config().limit(1 << 20).read_to_string().unwrap_or_default();
+            match serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["access_token"].as_str().map(str::to_string)) {
+                Some(t) => t,
+                None => {
+                    lines.push("Token response did not contain access_token.".into());
+                    return lines;
+                }
+            }
+        }
+        Err(e) => {
+            lines.push(format!("Token request failed: {e}"));
+            return lines;
+        }
+    };
+    match agent.run(|a| a.get("https://cloudresourcemanager.googleapis.com/v1/projects?filter=lifecycleState%3AACTIVE").header("authorization", &format!("Bearer {token}")).call()) {
+        Ok(mut r) => {
+            let text = r.body_mut().with_config().limit(4 << 20).read_to_string().unwrap_or_default();
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                let projects = v["projects"].as_array().cloned().unwrap_or_default();
+                lines.push(format!("Projects     {}", projects.len()));
+                for p in projects.iter().take(100) {
+                    lines.push(format!("  {:<34} {}  {}", p["projectId"].as_str().unwrap_or("-"), p["name"].as_str().unwrap_or("-"), p["lifecycleState"].as_str().unwrap_or("-")));
+                }
+            } else {
+                lines.push("Project response was not JSON.".into());
+            }
+        }
+        Err(e) => lines.push(format!("Project request failed: {e}")),
+    }
+    lines.push(String::new());
+    lines.push("Read-only: token refresh and project listing. Tokens are never printed.".into());
+    lines
+}
+
 fn pe(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
