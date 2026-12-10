@@ -2479,6 +2479,8 @@ impl Toolkit {
                         .gap_2()
                         .child(heading(format!("Android DEX - {} classes, {} methods with code", info.classes.len(), info.smali.len())))
                         .child(mono_block(dex::describe(info, MAX_ROWS)))
+                        .child(heading("Java skeleton (signatures, JADX-style)"))
+                        .child(mono_block(crate::smali::java_source(&info.smali, 60)))
                         .child(heading(format!("Methods ({}) - click to disassemble", info.smali.len())))
                         .child(methods)
                         .when_some(info.smali.get(sel), |d, m| {

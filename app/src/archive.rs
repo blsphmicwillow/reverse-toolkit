@@ -167,6 +167,7 @@ pub fn deep(data: &[u8], a: &Archive) -> Vec<(String, Vec<String>)> {
                     smali.push(format!("... {} more methods", info.smali.len() - 160));
                 }
                 out.push((format!("{} (Smali)", e.name), smali));
+                out.push((format!("{} (Java skeleton)", e.name), crate::smali::java_source(&info.smali, 80)));
             }
         }
     }

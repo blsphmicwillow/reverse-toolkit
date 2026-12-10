@@ -68,7 +68,8 @@ env RUSTUP_TOOLCHAIN=stable \
 - Recon: DoH records, HTTP banner, crt.sh subdomains, username enumeration
   (`app/src/recon.rs`).
 - Android DEX: header/classes plus method code decoded to Smali with the native Rust `dex` and
-  `dalvik` crates (`app/src/dex.rs`, `app/src/smali.rs`).
+  `dalvik` crates (`app/src/dex.rs`, `app/src/smali.rs`). A JADX-style class/signature
+  skeleton is rendered from method metadata for `.dex` and APK entries; bodies remain Smali.
 - APK: `classes.dex` is extracted from the archive and shown as Smali in the Archive tab
   (`app/src/archive.rs`).
 - Disk images: MBR and GPT partition tables, FAT12/16/32 listing with long names and deleted
@@ -157,6 +158,8 @@ while doing the BlackArch/Kali wave.
   full parity.
 - Next in this wave: refine the Kali name map, add per-tool capability notes, and replace the
   remaining reference rows with engine families as they are implemented.
+- DEX hardening: full Java expression/body decompilation is still Smali-only; the skeleton covers
+  types, methods and signatures.
 - Never commit the raw downloaded HTML; the two generated catalog files are the source of truth.
 
 ## House rules

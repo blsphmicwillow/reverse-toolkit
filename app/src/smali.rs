@@ -174,9 +174,128 @@ impl<S: AsRef<[u8]>> PrettyPrint for Printer<'_, S> {
     }
 }
 
+/// A JADX-style class/signature skeleton from the DEX metadata. Method bodies are represented by
+/// their Smali line count; this is not a full Java decompiler.
+pub fn java_source(methods: &[SmaliMethod], max_classes: usize) -> Vec<String> {
+    let mut by_class: std::collections::BTreeMap<String, Vec<&SmaliMethod>> = std::collections::BTreeMap::new();
+    for m in methods {
+        by_class.entry(m.class.clone()).or_default().push(m);
+    }
+    let mut out = Vec::new();
+    for (class, ms) in by_class.iter().take(max_classes) {
+        let fq = class_to_java(class);
+        let simple = fq.rsplit('.').next().unwrap_or(&fq);
+        if let Some((pkg, _)) = fq.rsplit_once('.') {
+            if out.is_empty() || !out.iter().any(|l: &String| l == &format!("package {pkg};")) {
+                out.push(format!("package {pkg};"));
+                out.push(String::new());
+            }
+        }
+        out.push(format!("public class {simple} {{"));
+        for m in ms.iter().take(120) {
+            let (ret, params) = proto_java(&m.proto);
+            let access = access_java(m.access);
+            if m.name == "<clinit>" {
+                out.push(format!("    static {{ /* {} Smali lines */ }}", m.lines.len()));
+            } else if m.name == "<init>" {
+                out.push(format!("    {access}{simple}({}) {{ /* {} Smali lines */ }}", params.join(", "), m.lines.len()));
+            } else {
+                out.push(format!("    {access}{ret} {}({}) {{ /* {} Smali lines */ }}", m.name, params.join(", "), m.lines.len()));
+            }
+        }
+        out.push("}".into());
+        out.push(String::new());
+    }
+    if out.is_empty() {
+        out.push("(no methods to render)".into());
+    }
+    out.push("// Signatures only: bodies are Smali. Fields, annotations and nested classes are not expanded yet.".into());
+    out
+}
+
+fn class_to_java(desc: &str) -> String {
+    let s = desc.trim_start_matches('L').trim_end_matches(';').replace('/', ".");
+    s.strip_prefix("java.lang.").unwrap_or(&s).to_string()
+}
+
+fn access_java(flags: u64) -> String {
+    let mut s = String::new();
+    for (bit, word) in [(0x1u64, "public "), (0x2, "private "), (0x4, "protected "), (0x8, "static "), (0x10, "final "), (0x20, "synchronized "), (0x400, "abstract ")] {
+        if flags & bit != 0 {
+            s.push_str(word);
+        }
+    }
+    s
+}
+
+fn desc_java(d: &str) -> String {
+    if let Some(rest) = d.strip_prefix('[') {
+        return format!("{}[]", desc_java(rest));
+    }
+    match d {
+        "V" => "void".into(),
+        "Z" => "boolean".into(),
+        "B" => "byte".into(),
+        "S" => "short".into(),
+        "C" => "char".into(),
+        "I" => "int".into(),
+        "J" => "long".into(),
+        "F" => "float".into(),
+        "D" => "double".into(),
+        _ => class_to_java(d),
+    }
+}
+
+fn split_descriptors(s: &str) -> Vec<&str> {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        let start = i;
+        while i < b.len() && b[i] == b'[' {
+            i += 1;
+        }
+        if i < b.len() && b[i] == b'L' {
+            while i < b.len() && b[i] != b';' {
+                i += 1;
+            }
+            if i < b.len() {
+                i += 1;
+            }
+        } else if i < b.len() {
+            i += 1;
+        }
+        if i > start {
+            out.push(&s[start..i]);
+        }
+    }
+    out
+}
+
+fn proto_java(proto: &str) -> (String, Vec<String>) {
+    let (params, ret) = match proto.split_once(')') {
+        Some((p, r)) => (p.trim_start_matches('('), r),
+        None => ("", "V"),
+    };
+    let params: Vec<String> = split_descriptors(params)
+        .iter()
+        .enumerate()
+        .map(|(i, p)| format!("{} p{i}", desc_java(p)))
+        .collect();
+    (desc_java(ret), params)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_skeleton_signatures() {
+        let m = SmaliMethod { class: "Lcom/example/Main;".into(), name: "run".into(), proto: "(ILjava/lang/String;)V".into(), access: 0x1, registers: 1, ins: 1, outs: 0, code_size: 2, lines: vec![] };
+        let out = java_source(&[m], 5).join("\n");
+        assert!(out.contains("package com.example;"));
+        assert!(out.contains("public void run(int p0, String p1)"));
+    }
 
     #[test]
     fn payload_lengths() {
