@@ -56,6 +56,7 @@ mod settings;
 mod sigma;
 mod smali;
 mod supply;
+mod symbolic;
 mod terminal;
 mod theme;
 mod webcheck;
@@ -131,6 +132,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "OSINT location (cameras)", desc: "Reverse geocode and nearby surveillance / ALPR cameras.", group: "OSINT and live data", key: "osint" },
     Builtin { name: "Exploit kit", desc: "De Bruijn pattern, offset finder, bad characters, shellcode and corpus mutations.", group: "Exploitation", key: "exploit" },
     Builtin { name: "Fuzzer", desc: "Black-box mutation fuzzer: spawn a target, detect crashes/timeouts, deduplicate and save triggering inputs.", group: "Exploitation", key: "fuzz" },
+    Builtin { name: "Symbolic solver", desc: "Bit-vector constraints over u8/u16/u32/u64 with a pure-Rust SAT backend: arithmetic, bitwise, shifts and comparisons.", group: "Exploitation", key: "symbolic" },
 ];
 
 const BUILTIN_GROUPS: &[&str] = &["Analysis", "Encoding and crypto", "Network", "Supply chain", "Blue team", "Forensics", "Mobile", "Hardware", "OSINT and live data", "Exploitation"];
@@ -341,6 +343,7 @@ enum View {
     WebCheck,
     Sigma,
     CryptoPrim,
+    Symbolic,
     Coverage,
     Updates,
     Settings,
@@ -439,6 +442,8 @@ struct Toolkit {
     _sigma_job: Option<Task<()>>,
     cp_input: String,
     cp_out: Option<Vec<String>>,
+    sym_input: String,
+    sym_out: Option<Vec<String>>,
     crypto_input: String,
     crypto_out: Option<Vec<String>>,
     jwt_input: String,
@@ -663,6 +668,8 @@ impl Toolkit {
             _sigma_job: None,
             cp_input: String::new(),
             cp_out: None,
+            sym_input: String::new(),
+            sym_out: None,
             crypto_input: String::new(),
             crypto_out: None,
             jwt_input: String::new(),
@@ -818,6 +825,7 @@ impl Toolkit {
             "webcheck" => self.go(View::WebCheck, cx),
             "sigma" => self.go(View::Sigma, cx),
             "cryptoprim" => self.go(View::CryptoPrim, cx),
+            "symbolic" => self.go(View::Symbolic, cx),
             "term" => {
                 self.term.open();
                 self.term_tick(cx);
@@ -1342,6 +1350,7 @@ impl Toolkit {
             View::WebCheck => Some(&mut self.wc_input),
             View::Sigma => Some(&mut self.sigma_input),
             View::CryptoPrim => Some(&mut self.cp_input),
+            View::Symbolic => Some(&mut self.sym_input),
             View::Clippy => Some(&mut self.clippy_input),
             _ => None,
         };
@@ -1395,8 +1404,9 @@ impl Toolkit {
             "enter" if matches!(self.view, View::WebCheck) => return self.start_webcheck(cx),
             "enter" if matches!(self.view, View::Sigma) => return self.start_sigma(cx),
             "enter" if matches!(self.view, View::CryptoPrim) => return self.run_cryptoprim(cx),
+            "enter" if matches!(self.view, View::Symbolic) => return self.run_symbolic(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Memory | View::Proc | View::Fuzz | View::Plist | View::WebCheck | View::Sigma | View::CryptoPrim | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Memory | View::Proc | View::Fuzz | View::Plist | View::WebCheck | View::Sigma | View::CryptoPrim | View::Symbolic | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -3114,6 +3124,31 @@ impl Toolkit {
             .into_any_element()
     }
 
+    fn render_symbolic(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("symbolic")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().child(self.back(cx)).child(button("run-sym", "Solve (Enter)").bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.run_symbolic(cx)))))
+            .child(div().text_lg().child("Symbolic solver (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child(
+                "Z3 / KLEE / Triton style bit-vector constraint core: declare u8/u16/u32/u64 variables, write + - * & | ^ ~ << >> comparisons and && || !, and get a model from the pure-Rust SAT backend.",
+            ))
+            .child(heading("Declarations and constraint - type or Ctrl+V, then Enter"))
+            .child(mono_block(vec![format!("{}|", self.sym_input)]))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: u8 x; x + 3 == 10   |   u8 x; u8 y; x > y && x + y == 10   |   u16 x; x + 1 == 0"))
+            .when_some(self.sym_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("sym-clip", "Symbolic model", body, cx))).child(mono_block(o))
+            })
+            .child(div().text_xs().text_color(rgb(th().dim)).child("One model is returned. Arithmetic wraps at the declared width. Multiplication is capped at 32-bit."))
+            .into_any_element()
+    }
+
     fn render_supply(&self, cx: &mut Context<Self>) -> AnyElement {
         let run_label = if self.sc_busy { "Scanning..." } else { "Scan (Enter)" };
         let mut top = div()
@@ -4347,6 +4382,11 @@ impl Toolkit {
         cx.notify();
     }
 
+    fn run_symbolic(&mut self, cx: &mut Context<Self>) {
+        self.sym_out = Some(symbolic::run(&self.sym_input));
+        cx.notify();
+    }
+
     fn run_cryptoprim(&mut self, cx: &mut Context<Self>) {
         self.cp_out = Some(cryptoprim::run(&self.cp_input));
         cx.notify();
@@ -4999,6 +5039,7 @@ impl Render for Toolkit {
             View::WebCheck => self.render_webcheck(cx),
             View::Sigma => self.render_sigma(cx),
             View::CryptoPrim => self.render_cryptoprim(cx),
+            View::Symbolic => self.render_symbolic(cx),
             View::PortScan => self.render_scan(cx),
             View::WebDisco => self.render_web(cx),
             View::Fingerprint => self.render_fp(cx),

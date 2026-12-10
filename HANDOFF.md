@@ -89,6 +89,9 @@ env RUSTUP_TOOLCHAIN=stable \
   (`app/src/sigma.rs`).
 - Crypto primitives: AES-256-GCM, ChaCha20-Poly1305, HMAC-SHA256, X25519, Ed25519 and secure
   random (`app/src/cryptoprim.rs`).
+- Symbolic solver: u8/u16/u32/u64 bit-vector constraints with add/sub/mul/bitwise/shift,
+  comparisons and boolean conditions over the pure-Rust varisat SAT backend
+  (`app/src/symbolic.rs`). This is the constraint core; a binary symbolic executor is next.
 - Existing utilities: CyberChef pipeline, hash cracker, RSA attacks, exploit kit, port scan, web
   discovery, fingerprint, TLS, JWT, hash ID, base/checksum/UUID/PEM/CIDR/epoch, flights, OSINT
   cameras, threat intel, Arch/Kali terminal.
@@ -113,8 +116,8 @@ push, update this file.
    filtering.
 9. DONE: AES-GCM, ChaCha20-Poly1305, HMAC, X25519 and Ed25519. Next add key derivation
    (PBKDF2/scrypt/Argon2) and certificate signing helpers.
-10. Symbolic execution: a small bitvector solver and taint path over the emulator (angr/Z3/KLEE/
-    Triton side). Hard; keep the existing emulator as the base.
+10. DONE: SAT-backed bit-vector constraint solver. Next lift the micro-emulator into a bounded
+    symbolic executor and add taint.
 11. pcap depth: TCP stream reassembly, HTTP bodies, TLS certificates, ICMP/ARP/DHCP, IDS rules
     (Wireshark/Zeek/Suricata side).
 12. Nmap service detection: version probes and OS hints on top of the port scanner.
