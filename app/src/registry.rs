@@ -29,6 +29,7 @@ pub struct Report {
     pub by_type: Vec<(u32, usize)>,
     pub keys_out: Vec<Key>,
     pub autoruns: Vec<String>,
+    pub deleted: Vec<(String, String, usize)>,
     pub notes: Vec<String>,
 }
 
@@ -249,6 +250,7 @@ pub fn parse(data: &[u8], max_keys: usize) -> Result<Report, String> {
         by_type: Vec::new(),
         keys_out: Vec::new(),
         autoruns: Vec::new(),
+        deleted: Vec::new(),
         notes: Vec::new(),
     };
     if hbins + BASE > data.len() {
@@ -256,6 +258,7 @@ pub fn parse(data: &[u8], max_keys: usize) -> Result<Report, String> {
     }
     let mut type_counts: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut reachable: BTreeSet<u32> = BTreeSet::new();
     let mut stack = vec![(root_off, root_name, 0usize)];
     while let Some((off, path, depth)) = stack.pop() {
         if report.keys >= max_keys.min(MAX_KEYS) {
@@ -263,6 +266,7 @@ pub fn parse(data: &[u8], max_keys: usize) -> Result<Report, String> {
             break;
         }
         let Some((_, mtime, subkeys, subkey_list, value_count, value_list)) = hive.key(off) else { continue };
+        reachable.insert(off);
         report.keys += 1;
         if !seen.insert(path.clone()) {
             continue;
@@ -297,6 +301,20 @@ pub fn parse(data: &[u8], max_keys: usize) -> Result<Report, String> {
             }
         }
     }
+    let mut pos = BASE + 0x20;
+    let mut scanned = 0usize;
+    while pos + 0x4c <= data.len() && scanned < 200_000 && report.deleted.len() < 200 {
+        scanned += 1;
+        if data.get(pos + 4..pos + 6) == Some(b"nk") {
+            let off = (pos - BASE) as u32;
+            if !reachable.contains(&off) {
+                if let Some((name, mtime, _, _, values, _)) = hive.key(off) {
+                    report.deleted.push((name, filetime(mtime), values as usize));
+                }
+            }
+        }
+        pos += 8;
+    }
     if report.autoruns.len() > 200 {
         report.autoruns.truncate(200);
         report.notes.push("autorun list truncated at 200".into());
@@ -323,6 +341,14 @@ pub fn describe(r: &Report, max: usize) -> Vec<String> {
     }
     for a in r.autoruns.iter().take(120) {
         out.push(format!("  {a}"));
+    }
+    out.push(String::new());
+    out.push(format!("Unlinked / deleted key cells ({})", r.deleted.len()));
+    if r.deleted.is_empty() {
+        out.push("  (none found by the cell walk)".into());
+    }
+    for (name, mtime, values) in r.deleted.iter().take(80) {
+        out.push(format!("  {name}  [{mtime}]  {values} values"));
     }
     out.push(String::new());
     out.push(format!("Keys with values or persistence paths ({})", r.keys_out.len()));
@@ -385,6 +411,7 @@ mod tests {
         lf[4..8].copy_from_slice(&0x200u32.to_le_bytes());
         put_cell(&mut img, 0x100, 16, &lf);
         put_nk(&mut img, 0x200, 0x70, "Run", 0, 0, 1, 0x300);
+        put_nk(&mut img, 0x600, 0x60, "Hidden", 0, 0, 0, 0);
         // value list
         put_cell(&mut img, 0x300, 8, &0x400u32.to_le_bytes());
         // vk "Evil", REG_SZ, data at 0x500
@@ -415,6 +442,7 @@ mod tests {
         let text = describe(&r, 50).join("\n");
         assert!(text.contains("ROOT\\Run"), "{text}");
         assert!(text.contains("REG_SZ"), "{text}");
+        assert!(r.deleted.iter().any(|(n, _, _)| n == "Hidden"), "{:?}", r.deleted);
     }
 
     #[test]

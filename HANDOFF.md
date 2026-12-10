@@ -92,8 +92,9 @@ env RUSTUP_TOOLCHAIN=stable \
   autoruns, and high-signal strings (`app/src/mem.rs`). A full process/token walk still needs
   Volatility-style kernel symbol tables.
 - Registry hives: native regf parser for nk/vk cells, lf/lh/li/ri lists, resident and big-data
-  values, timestamps, typed value rendering and Run/RunOnce/Winlogon/Services/IFEO persistence
-  paths (`app/src/registry.rs`), shown as an analysis tab for .hive/.dat files.
+  values, timestamps, typed value rendering, Run/RunOnce/Winlogon/Services/IFEO persistence
+  paths, and unlinked/deleted key cells from an aligned cell carve (`app/src/registry.rs`),
+  shown as an analysis tab for .hive/.dat files.
 - Live process/debugger: /proc list, maps, threads, fds, sockets and environment names, x86_64
   ptrace attach with registers/bytes/stack, an RBP-chain call stack with module offsets,
   one-shot software breakpoints with byte restoration, and single-step with per-instruction
