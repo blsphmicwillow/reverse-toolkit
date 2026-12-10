@@ -96,6 +96,8 @@ env RUSTUP_TOOLCHAIN=stable \
   Suricata-style alert set (`app/src/pcap.rs`).
 - Nmap-style service detection: SSH/HTTP/SMTP/FTP/MySQL/Redis/VNC/Memcached version parser plus
   active EHLO/PING/version probes (`app/src/portscan.rs`).
+- Payload encoders: XOR, base64, C/Python/PowerShell delivery formats on the exploit kit
+  (`app/src/exploit.rs`).
 - Existing utilities: CyberChef pipeline, hash cracker, RSA attacks, exploit kit, port scan, web
   discovery, fingerprint, TLS, JWT, hash ID, base/checksum/UUID/PEM/CIDR/epoch, flights, OSINT
   cameras, threat intel, Arch/Kali terminal.
@@ -125,7 +127,8 @@ push, update this file.
 11. DONE: TCP payload/stream summaries, HTTP detail, ICMP/ARP/DHCP and payload alerts. Next add
     TLS certificate extraction and flow logs.
 12. DONE: service version detection and active probes. Next add OS/TTL hints.
-13. Metasploit payload encoders and staged payloads on top of the exploit kit.
+13. DONE: XOR/base64 encoders and C/Python/PowerShell delivery formats. Next add staged
+    payload assembly.
 14. Cloud APIs: Prowler/ScoutSuite style checks when credentials are provided; keep offline IaC
     as the default.
 

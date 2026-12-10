@@ -4819,10 +4819,15 @@ impl Toolkit {
             .collect();
         let num = u64::from_str_radix(arg.trim_start_matches("0x"), 16).ok();
         let mut shell = div().flex().flex_col().gap_2();
-        for sc in exploit::shellcodes() {
+        for (idx, sc) in exploit::shellcodes().iter().enumerate() {
             let mut lines = vec![format!("{} [{}] {} bytes, {}", sc.name, sc.arch, sc.bytes.len(), sc.note)];
             lines.extend(exploit::to_asm(&sc.bytes));
             lines.extend(exploit::to_c(&sc.name.to_lowercase().replace(' ', "_"), &sc.bytes).lines().map(str::to_string));
+            if idx < 2 {
+                lines.push(String::new());
+                lines.push("Delivery formats".into());
+                lines.extend(exploit::payload_formats(&sc.bytes, &format!("{}_fmt", sc.name.to_lowercase().replace(' ', "_"))));
+            }
             shell = shell.child(mono_block(lines));
         }
         let muts: Vec<String> = exploit::mutate(arg.as_bytes(), 4, 0x1234_5678)
