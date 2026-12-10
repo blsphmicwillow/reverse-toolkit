@@ -303,7 +303,7 @@ pub fn parse(data: &[u8], max_keys: usize) -> Result<Report, String> {
     }
     let mut pos = BASE + 0x20;
     let mut scanned = 0usize;
-    while pos + 0x4c <= data.len() && scanned < 200_000 && report.deleted.len() < 200 {
+    while pos + 0x4c <= data.len() && scanned < 2_000_000 && report.deleted.len() < 200 {
         scanned += 1;
         if data.get(pos + 4..pos + 6) == Some(b"nk") {
             let off = (pos - BASE) as u32;
@@ -313,7 +313,9 @@ pub fn parse(data: &[u8], max_keys: usize) -> Result<Report, String> {
                 }
             }
         }
-        pos += 8;
+        let raw = i32::from_le_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
+        let step = raw.unsigned_abs() as usize;
+        pos += if step >= 8 && pos + step <= data.len() { step } else { 8 };
     }
     if report.autoruns.len() > 200 {
         report.autoruns.truncate(200);
