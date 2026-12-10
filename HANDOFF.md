@@ -139,7 +139,8 @@ env RUSTUP_TOOLCHAIN=stable \
   use native SigV4, with S3 public-access-block and default-encryption posture, IAM password
   policy, IAM users/MFA posture, active access-key age and EC2 security groups open to the
   internet. Azure client-credentials token exchange,
-  subscription listing, NSG internet exposure and storage account settings are live. GCP
+  subscription listing, NSG internet exposure, Key Vault posture, public IP inventory and
+  storage account settings are live. GCP
   authorized_user ADC uses the refresh-token flow for live project listing, and service_account
   ADC uses a native RS256 JWT (`app/src/cloud.rs`). API tokens and keys are never printed.
 - Existing utilities: CyberChef pipeline, hash cracker, RSA attacks, exploit kit, port scan, web
@@ -184,7 +185,8 @@ The original list is complete. Continue with these, one per batch:
 3. Process: PDB/PE symbol resolution for Windows dumps. ELF symbols, DWARF file:line and
    per-thread backtraces are in place.
 4. Registry: transaction log replay (LOG1/LOG2), big-data value vectors, security descriptors.
-5. Cloud: Azure inventory beyond NSG and storage (AWS IAM users/MFA and key age are done).
+5. Cloud: Azure VM/SQL/disk inventory (NSG, storage, Key Vault and public IPs are done; AWS
+   IAM users/MFA and key age are done).
 6. Sigma: near correlation is in; ordered sequence correlation remains.
 7. Disk: deeper NTFS deleted-file carving and index-slack recovery. Record extraction and ADS
    enumeration are in.

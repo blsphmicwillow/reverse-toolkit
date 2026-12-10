@@ -546,6 +546,49 @@ fn azure_storage_findings(v: &serde_json::Value) -> Vec<String> {
     out
 }
 
+fn azure_keyvault_findings(v: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for vault in v["value"].as_array().into_iter().flatten() {
+        let name = vault["name"].as_str().unwrap_or("-");
+        let p = &vault["properties"];
+        let soft = p["enableSoftDelete"].as_bool().unwrap_or(false);
+        let purge = p["enablePurgeProtection"].as_bool().unwrap_or(false);
+        let public = p["publicNetworkAccess"].as_str().unwrap_or("Enabled");
+        let action = p["networkAcls"]["defaultAction"].as_str().unwrap_or("Allow");
+        let mut issues = Vec::new();
+        let mut high = false;
+        if !soft {
+            issues.push("soft delete off".to_string());
+        }
+        if !purge {
+            issues.push("purge protection off".to_string());
+        }
+        if public.eq_ignore_ascii_case("Enabled") && action.eq_ignore_ascii_case("Allow") {
+            issues.push("public network access with default allow".to_string());
+            high = true;
+        }
+        if !issues.is_empty() {
+            out.push(format!("  {} {}  {}", if high { "HIGH" } else { "MED" }, name, issues.join("; ")));
+        }
+    }
+    out
+}
+
+fn azure_public_ips(v: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for ip in v["value"].as_array().into_iter().flatten() {
+        let name = ip["name"].as_str().unwrap_or("-");
+        let addr = ip["properties"]["ipAddress"].as_str().unwrap_or("-");
+        let alloc = ip["properties"]["publicIPAllocationMethod"].as_str().unwrap_or("-");
+        let fqdn = ip["properties"]["dnsSettings"]["fqdn"].as_str().unwrap_or("");
+        out.push(format!("  {name:<38} {addr:<16} {alloc}{}{}", if fqdn.is_empty() { "" } else { "  " }, fqdn));
+        if out.len() >= 40 {
+            break;
+        }
+    }
+    out
+}
+
 fn azure_subscription_posture(agent: &crate::net::Client, token: &str, sub: &str, lines: &mut Vec<String>) {
     let nsg_url = format!("https://management.azure.com/subscriptions/{sub}/providers/Microsoft.Network/networkSecurityGroups?api-version=2023-09-01");
     match agent.run(|a| a.get(&nsg_url).header("authorization", &format!("Bearer {token}")).call()) {
@@ -574,6 +617,30 @@ fn azure_subscription_posture(agent: &crate::net::Client, token: &str, sub: &str
             }
         }
         Err(e) => lines.push(format!("  Storage {sub}: {e}")),
+    }
+    let vault_url = format!("https://management.azure.com/subscriptions/{sub}/providers/Microsoft.KeyVault/vaults?api-version=2023-07-01");
+    match agent.run(|a| a.get(&vault_url).header("authorization", &format!("Bearer {token}")).call()) {
+        Ok(mut r) => {
+            let text = r.body_mut().with_config().limit(4 << 20).read_to_string().unwrap_or_default();
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                let f = azure_keyvault_findings(&v);
+                lines.push(format!("  Key Vault {sub}: {}", if f.is_empty() { "no weak vault setting".into() } else { format!("{} findings", f.len()) }));
+                lines.extend(f.into_iter().take(20));
+            }
+        }
+        Err(e) => lines.push(format!("  Key Vault {sub}: {e}")),
+    }
+    let ip_url = format!("https://management.azure.com/subscriptions/{sub}/providers/Microsoft.Network/publicIPAddresses?api-version=2023-09-01");
+    match agent.run(|a| a.get(&ip_url).header("authorization", &format!("Bearer {token}")).call()) {
+        Ok(mut r) => {
+            let text = r.body_mut().with_config().limit(4 << 20).read_to_string().unwrap_or_default();
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                let ips = azure_public_ips(&v);
+                lines.push(format!("  Public IPs {sub}: {}", ips.len()));
+                lines.extend(ips);
+            }
+        }
+        Err(e) => lines.push(format!("  Public IPs {sub}: {e}")),
     }
 }
 
@@ -1073,6 +1140,20 @@ mod tests {
         let f = azure_storage_findings(&st);
         assert_eq!(f.len(), 1);
         assert!(f[0].contains("HIGH") && f[0].contains("public blob"));
+    }
+
+    #[test]
+    fn azure_vault_and_ips() {
+        let v = serde_json::json!({"value":[
+            {"name":"vault1","properties":{"enableSoftDelete":true,"enablePurgeProtection":false,"publicNetworkAccess":"Enabled","networkAcls":{"defaultAction":"Allow"}}},
+            {"name":"vault2","properties":{"enableSoftDelete":true,"enablePurgeProtection":true,"publicNetworkAccess":"Disabled","networkAcls":{"defaultAction":"Deny"}}}
+        ]});
+        let f = azure_keyvault_findings(&v);
+        assert_eq!(f.len(), 1);
+        assert!(f[0].contains("vault1") && f[0].contains("public network"), "{f:?}");
+        let ips = serde_json::json!({"value":[{"name":"pip1","properties":{"ipAddress":"203.0.113.5","publicIPAllocationMethod":"Static","dnsSettings":{"fqdn":"host.example"}}}]});
+        let out = azure_public_ips(&ips);
+        assert!(out[0].contains("203.0.113.5") && out[0].contains("host.example"), "{out:?}");
     }
 
     #[test]
