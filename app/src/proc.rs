@@ -1,0 +1,287 @@
+//! Native Linux process inspector and read-only debugger primitive: /proc listing, maps,
+//! threads, file descriptors, sockets, environment names, ptrace attach with register capture,
+//! and /proc/pid/mem reads. The Frida / x64dbg read side, without a Python or GDB dependency.
+
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
+pub fn list() -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut rows = Vec::new();
+        let Ok(rd) = fs::read_dir("/proc") else { return vec!["Cannot read /proc".into()] };
+        for e in rd.flatten() {
+            let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
+            let comm = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default().trim().to_string();
+            let cmd = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            let cmd = String::from_utf8_lossy(&cmd).replace('\0', " ").trim().to_string();
+            let rss = status_field(pid, "VmRSS").unwrap_or_default();
+            rows.push(format!("{pid:>7}  {:<24} {:<40} {}", comm.chars().take(24).collect::<String>(), rss, cmd.chars().take(120).collect::<String>()));
+        }
+        rows.sort();
+        rows.insert(0, format!("{:>7}  {:<24} {:<40} {}", "pid", "comm", "rss", "cmdline"));
+        if rows.len() > 400 {
+            rows.truncate(400);
+        }
+        rows
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        vec!["The live process inspector is Linux (/proc) only.".into()]
+    }
+}
+
+pub fn inspect(pid: u32) -> Result<Vec<String>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let base = format!("/proc/{pid}");
+        if !Path::new(&base).exists() {
+            return Err(format!("pid {pid} does not exist"));
+        }
+        let mut out = vec![
+            format!("PID          {pid}"),
+            format!("Comm         {}", fs::read_to_string(format!("{base}/comm")).unwrap_or_default().trim()),
+            format!("Exe          {}", fs::read_link(format!("{base}/exe")).map(|p| p.display().to_string()).unwrap_or_else(|_| "(unavailable)".into())),
+            format!("Cwd          {}", fs::read_link(format!("{base}/cwd")).map(|p| p.display().to_string()).unwrap_or_else(|_| "(unavailable)".into())),
+            format!("Root         {}", fs::read_link(format!("{base}/root")).map(|p| p.display().to_string()).unwrap_or_else(|_| "(unavailable)".into())),
+            format!("Threads      {}", fs::read_dir(format!("{base}/task")).map(|d| d.count()).unwrap_or(0)),
+        ];
+        let cmd = fs::read(format!("{base}/cmdline")).unwrap_or_default();
+        out.push(format!("Cmdline      {}", String::from_utf8_lossy(&cmd).replace('\0', " ").trim()));
+        for key in ["Uid", "Gid", "State", "VmRSS", "VmSize", "Seccomp"] {
+            if let Some(v) = status_field(pid, key) {
+                out.push(format!("{key:<12} {v}"));
+            }
+        }
+        out.push(String::new());
+        out.push("Environment names (values hidden)".into());
+        if let Ok(env) = fs::read(format!("{base}/environ")) {
+            let mut names: Vec<String> = env
+                .split(|b| *b == 0)
+                .filter_map(|e| std::str::from_utf8(e).ok())
+                .map(|e| e.split('=').next().unwrap_or(e).to_string())
+                .filter(|e| !e.is_empty())
+                .collect();
+            names.sort();
+            names.dedup();
+            for n in names.iter().take(80) {
+                let flag = if ["KEY", "TOKEN", "SECRET", "PASS", "CRED"].iter().any(|k| n.to_ascii_uppercase().contains(k)) { "  <- secret-like name" } else { "" };
+                out.push(format!("  {n}{flag}"));
+            }
+            if names.len() > 80 {
+                out.push(format!("  ... {} more", names.len() - 80));
+            }
+        }
+        out.push(String::new());
+        out.push("File descriptors".into());
+        if let Ok(rd) = fs::read_dir(format!("{base}/fd")) {
+            let mut fds: Vec<String> = rd
+                .flatten()
+                .map(|e| {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    let target = fs::read_link(e.path()).map(|p| p.display().to_string()).unwrap_or_default();
+                    let flag = if target.contains("(deleted)") { "  <- deleted" } else { "" };
+                    format!("  {n:>4} -> {target}{flag}")
+                })
+                .collect();
+            fds.sort();
+            for f in fds.iter().take(100) {
+                out.push(f.clone());
+            }
+        }
+        out.push(String::new());
+        out.push("Threads".into());
+        if let Ok(rd) = fs::read_dir(format!("{base}/task")) {
+            let mut tids: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            tids.sort();
+            out.push(format!("  {}", tids.join(", ")));
+        }
+        out.push(String::new());
+        out.push("Executable and writable mappings".into());
+        if let Ok(maps) = fs::read_to_string(format!("{base}/maps")) {
+            let mut count = 0;
+            let mut exec = 0;
+            for line in maps.lines() {
+                let f: Vec<&str> = line.split_whitespace().collect();
+                if f.len() < 2 {
+                    continue;
+                }
+                let perms = f[1];
+                if perms.starts_with("r-x") || perms.starts_with("rwx") {
+                    exec += 1;
+                }
+                if perms.contains('w') && perms.contains('x') || line.contains("(deleted)") || line.contains("memfd:") {
+                    out.push(format!("  {}  {}", perms, f.get(5).copied().unwrap_or("")));
+                    count += 1;
+                }
+            }
+            out.push(format!("  ({exec} executable, {count} writable+exec or deleted mappings shown)"));
+        }
+        out.push(String::new());
+        out.push("TCP connections in this network namespace".into());
+        for proto in ["tcp", "tcp6"] {
+            if let Ok(t) = fs::read_to_string(format!("{base}/net/{proto}")) {
+                for line in t.lines().skip(1).take(20) {
+                    let f: Vec<&str> = line.split_whitespace().collect();
+                    if f.len() >= 4 {
+                        out.push(format!("  {proto:<4} {:>28} -> {:>28}  {}", f[1], f[2], f[3]));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        Err("The live process inspector is Linux (/proc) only.".into())
+    }
+}
+
+pub fn attach(pid: u32) -> Result<Vec<String>, String> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    unsafe {
+        if pid == std::process::id() {
+            return Err("Refusing to ptrace-attach to the toolkit itself.".into());
+        }
+        let scope = fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope").unwrap_or_default();
+        let ret = libc::ptrace(libc::PTRACE_ATTACH, pid as libc::pid_t, 0, 0);
+        if ret == -1 {
+            let hint = if scope.trim() == "1" {
+                " (ptrace_scope=1: a process may only attach to its own children; try sysctl kernel.yama.ptrace_scope=0)"
+            } else {
+                ""
+            };
+            return Err(format!("PTRACE_ATTACH {pid} failed: {}{hint}", std::io::Error::last_os_error()));
+        }
+        let mut status = 0;
+        libc::waitpid(pid as libc::pid_t, &mut status, 0);
+        let mut regs: libc::user_regs_struct = std::mem::zeroed();
+        let got = libc::ptrace(libc::PTRACE_GETREGS, pid as libc::pid_t, 0, &mut regs as *mut _ as *mut libc::c_void) == 0;
+        let mut out = vec![
+            format!("Attached     pid {pid} (stopped)"),
+            format!("ptrace_scope {}", scope.trim()),
+        ];
+        if got {
+            out.extend([
+                format!("RIP          {:#018x}", regs.rip),
+                format!("RSP          {:#018x}", regs.rsp),
+                format!("RBP          {:#018x}", regs.rbp),
+                format!("RAX          {:#018x}   RBX {:#018x}", regs.rax, regs.rbx),
+                format!("RCX          {:#018x}   RDX {:#018x}", regs.rcx, regs.rdx),
+                format!("RSI          {:#018x}   RDI {:#018x}", regs.rsi, regs.rdi),
+                format!("R8..R15      {:#x} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x}", regs.r8, regs.r9, regs.r10, regs.r11, regs.r12, regs.r13, regs.r14, regs.r15),
+                format!("RFLAGS       {:#018x}", regs.eflags),
+            ]);
+            out.push(String::new());
+            out.push("Bytes at RIP".into());
+            if let Ok(bytes) = read_bytes(pid, regs.rip, 64) {
+                out.extend(hexdump(&bytes, regs.rip));
+            } else {
+                out.push("  (could not read the instruction bytes)".into());
+            }
+            out.push(String::new());
+            out.push("Stack at RSP".into());
+            if let Ok(bytes) = read_bytes(pid, regs.rsp, 128) {
+                out.extend(hexdump(&bytes, regs.rsp));
+            } else {
+                out.push("  (could not read the stack)".into());
+            }
+        }
+        libc::ptrace(libc::PTRACE_DETACH, pid as libc::pid_t, 0, 0);
+        out.push(String::new());
+        out.push("Detached; the process was resumed.".into());
+        Ok(out)
+    }
+    #[cfg(all(target_os = "linux", not(target_arch = "x86_64")))]
+    {
+        let _ = pid;
+        Err("The register viewer currently handles x86_64 Linux only.".into())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        Err("ptrace attach is Linux only.".into())
+    }
+}
+
+pub fn read_mem(pid: u32, addr: u64, len: usize) -> Result<Vec<String>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let len = len.min(4096);
+        let bytes = read_bytes(pid, addr, len)?;
+        Ok(hexdump(&bytes, addr))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (pid, addr, len);
+        Err("/proc/pid/mem is Linux only.".into())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_bytes(pid: u32, addr: u64, len: usize) -> Result<Vec<u8>, String> {
+    let mut f = fs::File::open(format!("/proc/{pid}/mem")).map_err(|e| format!("/proc/{pid}/mem: {e}"))?;
+    f.seek(SeekFrom::Start(addr)).map_err(|e| e.to_string())?;
+    let mut b = vec![0u8; len];
+    let n = f.read(&mut b).map_err(|e| e.to_string())?;
+    b.truncate(n);
+    Ok(b)
+}
+
+fn hexdump(bytes: &[u8], base: u64) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, chunk) in bytes.chunks(16).enumerate() {
+        let hex: String = chunk.iter().map(|b| format!("{b:02x} ")).collect();
+        let ascii: String = chunk.iter().map(|b| if b.is_ascii_graphic() { *b as char } else { '.' }).collect();
+        out.push(format!("  {:016x}  {:<48} |{}|", base + (i * 16) as u64, hex, ascii));
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn status_field(pid: u32, key: &str) -> Option<String> {
+    let text = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    text.lines().find_map(|l| l.strip_prefix(&format!("{key}:"))).map(|v| v.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pid_list_is_readable() {
+        let rows = list();
+        assert!(rows.len() > 1);
+        assert!(rows[0].contains("pid"));
+        assert!(rows.iter().any(|r| r.contains(&std::process::id().to_string())));
+    }
+
+    #[test]
+    fn self_inspection_works() {
+        let lines = inspect(std::process::id()).expect("inspect self");
+        assert!(lines.iter().any(|l| l.contains("PID")));
+        assert!(lines.iter().any(|l| l.contains("Executable and writable mappings")));
+    }
+
+    #[test]
+    #[ignore]
+    fn attach_to_child() {
+        use std::process::Command;
+        let mut child = Command::new("sleep").arg("5").spawn().expect("spawn sleep");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let out = attach(child.id()).expect("attach child");
+        assert!(out.iter().any(|l| l.contains("RIP")));
+        assert!(out.iter().any(|l| l.contains("Detached")));
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn hexdump_is_bounded() {
+        let lines = hexdump(&[0x41; 32], 0x1000);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("1000"));
+    }
+}

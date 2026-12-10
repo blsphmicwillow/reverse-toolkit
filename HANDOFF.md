@@ -77,6 +77,8 @@ env RUSTUP_TOOLCHAIN=stable \
 - Memory images: raw, crash-dump and ELF-core scanner for PE/ELF modules, nearby paths, process
   names and high-signal strings (`app/src/mem.rs`). Symbol tables are still needed for a full
   process/token walk.
+- Live process/debugger: /proc list, maps, threads, fds, sockets and environment names plus
+  read-only x86_64 ptrace attach with registers, bytes at RIP and stack (`app/src/proc.rs`).
 - Existing utilities: CyberChef pipeline, hash cracker, RSA attacks, exploit kit, port scan, web
   discovery, fingerprint, TLS, JWT, hash ID, base/checksum/UUID/PEM/CIDR/epoch, flights, OSINT
   cameras, threat intel, Arch/Kali terminal.
@@ -90,8 +92,8 @@ push, update this file.
 2. DONE: MBR/GPT, FAT12/16/32 and ext2/3/4; next add NTFS/exFAT directory passes and deleted-file
    carving.
 3. DONE: symbol-free memory module/string scan. Next add a symbol-aware process/registry walk.
-4. Live process/debugger: `/proc` maps, threads, modules, ptrace attach, breakpoints, register and
-   memory reads (Frida/x64dbg side).
+4. DONE: /proc inspector and read-only ptrace register/stack capture. Next add breakpoints and
+   single-step.
 5. Fuzzing: mutation corpus runner that spawns a target, detects crashes/timeouts, deduplicates
    and stores minimized cases (AFL++/Honggfuzz/Boofuzz side).
 6. iOS/macOS: XML and binary plist, iOS backup `Manifest.db`/`Info.plist`, suspicious config

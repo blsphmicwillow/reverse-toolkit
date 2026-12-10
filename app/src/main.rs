@@ -17,6 +17,7 @@ mod hostaudit;
 mod osint;
 mod numbase;
 mod pem;
+mod proc;
 mod uuid;
 mod oauth;
 mod jwt;
@@ -115,6 +116,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "Host audit", desc: "Endpoint checks: root accounts, SSH policy, wildcard listeners, suspicious processes, cron persistence, SUID binaries, kernel hardening and Docker exposure.", group: "Blue team", key: "host" },
     Builtin { name: "Disk image / filesystem", desc: "MBR and GPT partition tables, FAT12/16/32 directory listing, long names, deleted entries and a file timeline.", group: "Forensics", key: "disk" },
     Builtin { name: "Memory image", desc: "Raw, crash-dump and ELF-core scanner for PE/ELF modules, process paths and high-signal strings.", group: "Forensics", key: "memory" },
+    Builtin { name: "Process / debugger", desc: "Live /proc process list, maps, threads, fds and sockets; read-only ptrace attach with registers, RIP and stack.", group: "Forensics", key: "proc" },
     Builtin { name: "SDR / IQ analyser", desc: "Read cu8, cs8, cs16, cf32 and WAV IQ captures: FFT carriers, occupied bandwidth, spectrum, waterfall and modulation hints.", group: "Hardware", key: "sdr" },
     Builtin { name: "RFID decoder (Proxmark)", desc: "Decode EM4100, HID Wiegand 26/34 and Mifare/DESFire UIDs from raw bits or hex.", group: "Hardware", key: "rfid" },
     Builtin { name: "OSINT location (cameras)", desc: "Reverse geocode and nearby surveillance / ALPR cameras.", group: "OSINT and live data", key: "osint" },
@@ -323,6 +325,7 @@ enum View {
     Sdr,
     Disk,
     Memory,
+    Proc,
     Coverage,
     Updates,
     Settings,
@@ -399,6 +402,10 @@ struct Toolkit {
     mem_out: Option<Vec<String>>,
     mem_busy: bool,
     _mem_job: Option<Task<()>>,
+    proc_input: String,
+    proc_out: Option<Vec<String>>,
+    proc_busy: bool,
+    _proc_job: Option<Task<()>>,
     crypto_input: String,
     crypto_out: Option<Vec<String>>,
     jwt_input: String,
@@ -601,6 +608,10 @@ impl Toolkit {
             mem_out: None,
             mem_busy: false,
             _mem_job: None,
+            proc_input: String::new(),
+            proc_out: None,
+            proc_busy: false,
+            _proc_job: None,
             crypto_input: String::new(),
             crypto_out: None,
             jwt_input: String::new(),
@@ -750,6 +761,7 @@ impl Toolkit {
             "sdr" => self.go(View::Sdr, cx),
             "disk" => self.go(View::Disk, cx),
             "memory" => self.go(View::Memory, cx),
+            "proc" => self.go(View::Proc, cx),
             "term" => {
                 self.term.open();
                 self.term_tick(cx);
@@ -1077,6 +1089,47 @@ impl Toolkit {
         }));
     }
 
+    fn start_proc(&mut self, cx: &mut Context<Self>) {
+        if self.proc_busy {
+            return;
+        }
+        let input = self.proc_input.trim().to_string();
+        self.proc_busy = true;
+        self.proc_out = Some(vec![format!("Working on {input}...")]);
+        cx.notify();
+        self._proc_job = Some(cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move {
+                let parts: Vec<&str> = input.split_whitespace().collect();
+                if parts.is_empty() || parts[0] == "list" {
+                    return Ok(proc::list());
+                }
+                if parts[0] == "attach" {
+                    let Some(pid) = parts.get(1).and_then(|s| s.parse().ok()) else {
+                        return Err("Usage: attach PID".into());
+                    };
+                    return proc::attach(pid);
+                }
+                let pid: u32 = parts[0].parse().map_err(|_| "Usage: list | PID | attach PID | PID ADDRESS LENGTH".to_string())?;
+                if parts.len() >= 3 {
+                    let addr = u64::from_str_radix(parts[1].trim_start_matches("0x"), 16).map_err(|_| "Address must be hex".to_string())?;
+                    let len = parts[2].parse::<usize>().map_err(|_| "Length must be a number".to_string())?;
+                    proc::read_mem(pid, addr, len)
+                } else {
+                    proc::inspect(pid)
+                }
+            }).await;
+            this.update(cx, |this, cx| {
+                this.proc_busy = false;
+                this.proc_out = Some(match res {
+                    Ok(lines) => lines,
+                    Err(e) => vec![e],
+                });
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn start_crack(&mut self, cx: &mut Context<Self>) {
         let target = self.crack_input.trim().to_string();
         if target.is_empty() {
@@ -1132,6 +1185,7 @@ impl Toolkit {
             View::Sdr => Some(&mut self.sdr_input),
             View::Disk => Some(&mut self.disk_input),
             View::Memory => Some(&mut self.mem_input),
+            View::Proc => Some(&mut self.proc_input),
             View::Clippy => Some(&mut self.clippy_input),
             _ => None,
         };
@@ -1179,8 +1233,9 @@ impl Toolkit {
             "enter" if matches!(self.view, View::Sdr) => return self.start_sdr(cx),
             "enter" if matches!(self.view, View::Disk) => return self.start_disk(cx),
             "enter" if matches!(self.view, View::Memory) => return self.start_mem(cx),
+            "enter" if matches!(self.view, View::Proc) => return self.start_proc(cx),
             "enter" if is_edit => buf.push('\n'),
-            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Memory | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
+            "escape" if !matches!(self.view, View::Catalog | View::Chef | View::Crack | View::Crypto | View::Exploit | View::Recon | View::PortScan | View::WebDisco | View::Fingerprint | View::Tls | View::ThreatIntel | View::SupplyChain | View::HostAudit | View::Rfid | View::Sdr | View::Disk | View::Memory | View::Proc | View::Coverage | View::Clippy | View::Jwt | View::HashId | View::NumBase | View::Checksum | View::Uuid | View::Pem | View::Cidr | View::Epoch | View::Flights | View::Osint) => return self.go(View::Catalog, cx),
             "escape" if is_edit => {}
             "escape" => self.query.clear(),
             "enter" => match reverse::parse_repo(&self.query) {
@@ -2727,6 +2782,43 @@ impl Toolkit {
                 d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("mem-clip", "Memory image", body, cx))).child(mono_block(o))
             })
             .child(div().text_xs().text_color(rgb(th().dim)).child("First 512 MiB are scanned unless the image is smaller. Read-only; no code is executed."))
+            .into_any_element()
+    }
+
+    fn render_proc(&self, cx: &mut Context<Self>) -> AnyElement {
+        let run_label = if self.proc_busy { "Working..." } else { "Run (Enter)" };
+        div()
+            .id("proc")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(self.back(cx))
+                    .child(button("proc-list", "List processes").on_click(cx.listener(|this, _, _, cx| {
+                        this.proc_input = "list".into();
+                        this.start_proc(cx);
+                    })))
+                    .child(button("run-proc", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_proc(cx)))),
+            )
+            .child(div().text_lg().child("Process / debugger (native)"))
+            .child(div().text_sm().text_color(rgb(th().muted)).child(
+                "Frida / x64dbg read side on Linux: list /proc, inspect maps, threads, file descriptors, sockets and environment names, ptrace-attach for registers, bytes at RIP and the stack, or read /proc/pid/mem.",
+            ))
+            .child(heading("Command - list | PID | attach PID | PID ADDRESS LENGTH - then Enter"))
+            .child(mono_block(vec![format!("{}|", self.proc_input)]))
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Examples: list   1234   attach 1234   1234 7ffd12340000 64"))
+            .when_some(self.proc_out.clone(), |d, o| {
+                let body = o.join("\n");
+                d.child(div().flex().gap_2().child(heading("Result")).child(self.clippy_btn("proc-clip", "Process inspection", body, cx))).child(mono_block(o))
+            })
+            .child(div().text_xs().text_color(rgb(th().dim)).child("Read-only. ptrace may be restricted by kernel.yama.ptrace_scope; the error explains the fix."))
             .into_any_element()
     }
 
@@ -4604,6 +4696,7 @@ impl Render for Toolkit {
             View::Sdr => self.render_sdr(cx),
             View::Disk => self.render_disk(cx),
             View::Memory => self.render_mem(cx),
+            View::Proc => self.render_proc(cx),
             View::PortScan => self.render_scan(cx),
             View::WebDisco => self.render_web(cx),
             View::Fingerprint => self.render_fp(cx),
