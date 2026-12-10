@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")] // no console window on Windows
 
 mod analyze;
+mod apksign;
 mod archive;
 mod axml;
 mod callgraph;
@@ -102,7 +103,7 @@ struct Builtin {
 }
 
 const BUILTINS: &[Builtin] = &[
-    Builtin { name: "Analyze file", desc: "Static analysis: overview, functions, call graph, disassembly, emulator, symbolic paths, strings, detect, carve, YARA, secrets, packets and flow logs, archives, .NET IL, event logs, registry hives.", group: "Analysis", key: "analyze" },
+    Builtin { name: "Analyze file", desc: "Static analysis: overview, functions, call graph, disassembly, emulator, symbolic paths, strings, detect, carve, YARA, secrets, packets and flow logs, archives, APK signing, .NET IL, event logs, registry hives.", group: "Analysis", key: "analyze" },
     Builtin { name: "CyberChef", desc: "Live encoding and decoding recipe with Magic and single-byte XOR brute-force.", group: "Encoding and crypto", key: "chef" },
     Builtin { name: "Crack hash", desc: "Dictionary and incremental cracking for MD5, SHA-1, SHA-256 and NTLM.", group: "Encoding and crypto", key: "crack" },
     Builtin { name: "RSA crypto", desc: "Weak-key attacks: factorisation, small exponent, common modulus, plaintext recovery.", group: "Encoding and crypto", key: "crypto" },

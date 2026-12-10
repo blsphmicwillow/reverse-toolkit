@@ -140,7 +140,10 @@ fn find<'a>(a: &'a Archive, name: &str) -> Option<&'a Entry> {
 /// Returns titled sections of text lines.
 pub fn deep(data: &[u8], a: &Archive) -> Vec<(String, Vec<String>)> {
     let mut out: Vec<(String, Vec<String>)> = Vec::new();
-    // Android: binary manifest + DEX
+    // Android: signing block, binary manifest, DEX
+    if find(a, "AndroidManifest.xml").is_some() || a.entries.iter().any(|e| e.name.ends_with(".dex")) {
+        out.push(("APK signing (v2/v3 block)".into(), crate::apksign::scan(data)));
+    }
     if let Some(e) = find(a, "AndroidManifest.xml") {
         match extract(data, e).and_then(|b| crate::axml::decode(&b)) {
             Ok(m) => {
