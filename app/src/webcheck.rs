@@ -268,10 +268,11 @@ fn values(v: &Value) -> Vec<String> {
 fn matcher_pass(m: &Value, r: &Resp) -> bool {
     let kind = m.get("type").and_then(|x| x.as_str()).unwrap_or("");
     let part = m.get("part").and_then(|x| x.as_str()).unwrap_or("body").to_ascii_lowercase();
-    let text = if part == "header" || part == "headers" {
-        r.headers.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("\n")
-    } else {
-        r.body.clone()
+    let headers = r.headers.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("\n");
+    let text = match part.as_str() {
+        "header" | "headers" => headers,
+        "all" => format!("{headers}\n{}", r.body),
+        _ => r.body.clone(),
     };
     let negative = m.get("negative").and_then(|x| x.as_bool()).unwrap_or(false);
     let ok = match kind {
@@ -367,7 +368,8 @@ fn template_scan(agent: &crate::net::Client, base: &str, path: &Path) -> (Vec<St
                 let extra: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
                 if let Ok(r) = get(agent, &url, &extra) {
                     let ms = req.get("matchers").and_then(|x| x.as_sequence()).cloned().unwrap_or_default();
-                    let hit = !ms.is_empty() && ms.iter().all(|m| matcher_pass(m, &r));
+                    let any = req.get("matchers-condition").or_else(|| req.get("condition")).and_then(|x| x.as_str()).unwrap_or("and").eq_ignore_ascii_case("or");
+                    let hit = !ms.is_empty() && if any { ms.iter().any(|m| matcher_pass(m, &r)) } else { ms.iter().all(|m| matcher_pass(m, &r)) };
                     if hit {
                         lines.push(format!("  {severity:<5} {name}  [{id}]  {}", url.replace(base, "")));
                         findings.push((severity.clone(), format!("template {id}"), format!("{name}  {}", url)));

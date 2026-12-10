@@ -22,9 +22,10 @@ fn le64(d: &[u8], o: usize) -> u64 {
 
 fn lp<'a>(d: &'a [u8], p: &mut usize) -> Option<&'a [u8]> {
     let n = le32(d, *p) as usize;
-    *p += 4;
-    let s = d.get(*p..*p + n)?;
-    *p += n;
+    let start = p.checked_add(4)?;
+    let end = start.checked_add(n)?;
+    let s = d.get(start..end)?;
+    *p = end;
     Some(s)
 }
 
@@ -120,13 +121,14 @@ fn signing_block(data: &[u8]) -> Option<Block<'_>> {
     let end = cd - 24;
     while p + 12 <= end && pairs.len() < 64 {
         let len = le64(data, p) as usize;
-        if len < 4 || p + 8 + len > end {
+        let Some(pair_end) = p.checked_add(8).and_then(|x| x.checked_add(len)) else { break };
+        if len < 4 || pair_end > end {
             break;
         }
         let id = le32(data, p + 8);
-        let value = data.get(p + 12..p + 8 + len)?;
+        let value = data.get(p + 12..pair_end)?;
         pairs.push((id, value));
-        p += 8 + len;
+        p = pair_end;
     }
     Some(Block { start, cd, eocd, pairs })
 }
