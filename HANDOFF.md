@@ -181,10 +181,10 @@ The original list is complete. Continue with these, one per batch:
 3. Process: DWARF/PE function names for stack frames and thread-aware backtraces. Module offsets
    and ELF symbols are in place.
 4. Registry: transaction log replay (LOG1/LOG2), big-data value vectors, security descriptors.
-5. Cloud: AWS IAM users/MFA and access-key age; Azure inventory beyond NSG and storage.
-6. Sigma: sequence (`| near`) correlation is in; ordered sequence correlation remains.
-7. Disk: deeper NTFS deleted-file carving (record extraction by number is in), ADS
-   enumeration command.
+5. Cloud: Azure inventory beyond NSG and storage (AWS IAM users/MFA and key age are done).
+6. Sigma: near correlation is in; ordered sequence correlation remains.
+7. Disk: deeper NTFS deleted-file carving (record extraction by number is in), an ADS
+   enumeration command, and NTFS index-slack recovery.
 8. Memory: Volatility-style kernel profiles for a full process/token walk.
 
 ## First pass complete
