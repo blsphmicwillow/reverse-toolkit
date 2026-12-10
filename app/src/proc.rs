@@ -367,6 +367,56 @@ pub fn single_step(_pid: u32, _steps: usize) -> Result<Vec<String>, String> {
     Err("Single-step currently handles x86_64 Linux only.".into())
 }
 
+/// Per-thread register and RBP-chain backtrace. Attaches to each tid separately and detaches.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub fn threads(pid: u32) -> Result<Vec<String>, String> {
+    unsafe {
+        if pid == std::process::id() {
+            return Err("Refusing to ptrace-attach to the toolkit itself.".into());
+        }
+        let task = format!("/proc/{pid}/task");
+        if !Path::new(&task).exists() {
+            return Err(format!("pid {pid} does not exist"));
+        }
+        let scope = fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope").unwrap_or_default();
+        let mut tids: Vec<u32> = fs::read_dir(&task).map(|rd| rd.flatten().filter_map(|e| e.file_name().to_str().and_then(|x| x.parse().ok())).collect()).unwrap_or_default();
+        tids.sort();
+        let mut out = vec![format!("Threads      pid {pid} ({} threads)", tids.len()), format!("ptrace_scope {}", scope.trim())];
+        for tid in tids.iter().take(64) {
+            let comm = fs::read_to_string(format!("/proc/{pid}/task/{tid}/comm")).unwrap_or_default().trim().to_string();
+            if libc::ptrace(libc::PTRACE_ATTACH, *tid as libc::pid_t, 0, 0) == -1 {
+                out.push(format!("  tid {tid:<7} {comm:<16} attach failed"));
+                continue;
+            }
+            let (status, timed) = wait_stop(*tid as libc::pid_t, 1000).unwrap_or((0, true));
+            if timed {
+                libc::ptrace(libc::PTRACE_DETACH, *tid as libc::pid_t, 0, 0);
+                out.push(format!("  tid {tid:<7} {comm:<16} attach timed out"));
+                continue;
+            }
+            let mut regs: libc::user_regs_struct = std::mem::zeroed();
+            let got = libc::WIFSTOPPED(status) && libc::ptrace(libc::PTRACE_GETREGS, *tid as libc::pid_t, 0, &mut regs as *mut _ as *mut libc::c_void) == 0;
+            if got {
+                out.push(format!("  tid {tid:<7} {comm:<16} RIP {:#018x}  RSP {:#018x}", regs.rip, regs.rsp));
+                for (i, frame) in stack_frames(pid, regs.rbp).iter().take(8).enumerate() {
+                    out.push(format!("    bt {i:<2}{frame}"));
+                }
+            } else {
+                out.push(format!("  tid {tid:<7} {comm:<16} registers unavailable"));
+            }
+            libc::ptrace(libc::PTRACE_DETACH, *tid as libc::pid_t, 0, 0);
+        }
+        out.push(String::new());
+        out.push("Detached from every thread; the process was resumed.".into());
+        Ok(out)
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub fn threads(_pid: u32) -> Result<Vec<String>, String> {
+    Err("Thread backtraces currently handle x86_64 Linux only.".into())
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn stack_frames(pid: u32, mut rbp: u64) -> Vec<String> {
     let mut out = Vec::new();
@@ -527,6 +577,22 @@ mod tests {
         assert!(out.iter().any(|l| l.contains("RIP")));
         assert!(out.iter().any(|l| l.contains("Detached")));
         assert!(out.iter().any(|l| l.contains("Call stack")));
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    #[ignore]
+    fn thread_backtrace_child() {
+        use std::process::Command;
+        let mut child = Command::new("sleep").arg("5").spawn().expect("spawn sleep");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let out = threads(child.id()).expect("threads");
+        for line in &out {
+            println!("{line}");
+        }
+        assert!(out.iter().any(|l| l.contains("Threads")));
+        assert!(out.iter().any(|l| l.contains("tid")));
         let _ = child.kill();
         let _ = child.wait();
     }

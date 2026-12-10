@@ -100,8 +100,8 @@ env RUSTUP_TOOLCHAIN=stable \
   shown as an analysis tab for .hive/.dat files.
 - Live process/debugger: /proc list, maps, threads, fds, sockets and environment names, x86_64
   ptrace attach with registers/bytes/stack, an RBP-chain call stack with module offsets and ELF symbols,
-  one-shot software breakpoints with byte restoration, and single-step with per-instruction
-  disassembly (`app/src/proc.rs`).
+  per-thread backtraces, one-shot software breakpoints with byte restoration, and single-step
+  with per-instruction disassembly (`app/src/proc.rs`).
 - Fuzzing: black-box mutation runner with crash/timeout detection, output-fingerprint corpus
   growth, crash deduplication, delta-minimized reproducers and saved triggering inputs
   (`app/src/fuzz.rs`).
@@ -180,8 +180,8 @@ The original list is complete. Continue with these, one per batch:
    with labels, not structured blocks.
 2. APK: ECDSA P-256 SHA-256 is verified and v3/v3.1 blocks are parsed. ECDSA SHA-512 and DSA
    verification remain.
-3. Process: DWARF/PE function names for stack frames and thread-aware backtraces. Module offsets
-   and ELF symbols are in place.
+3. Process: DWARF line/file names for stack frames. Module offsets, ELF symbols and per-thread
+   backtraces are in place.
 4. Registry: transaction log replay (LOG1/LOG2), big-data value vectors, security descriptors.
 5. Cloud: Azure inventory beyond NSG and storage (AWS IAM users/MFA and key age are done).
 6. Sigma: near correlation is in; ordered sequence correlation remains.
