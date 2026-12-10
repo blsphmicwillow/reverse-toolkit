@@ -84,8 +84,14 @@ pub fn extract(path: &Path, inner: &str) -> Result<Vec<String>, String> {
             candidates.push((p.start, p.size));
         }
     }
+    let inode_req = inner.strip_prefix("inode:").and_then(|s| s.trim().parse::<u32>().ok());
     for (start, size) in candidates {
-        if let Some(data) = extract_at(&mut img, start, size, inner) {
+        let data_opt = if let Some(ino) = inode_req {
+            img.read(start, 4096).and_then(|head| Ext::parse(&head)?.read_inode_data(&mut img, start, ino))
+        } else {
+            extract_at(&mut img, start, size, inner)
+        };
+        if let Some(data) = data_opt {
             let mut lines = vec![
                 format!("Image        {}", path.display()),
                 format!("Inner path   {inner}"),
@@ -109,7 +115,7 @@ pub fn extract(path: &Path, inner: &str) -> Result<Vec<String>, String> {
             return Ok(lines);
         }
     }
-    Err(format!("{inner} was not found in any FAT/ext/NTFS filesystem in the image"))
+    Err(format!("{inner} was not found in any FAT/ext/NTFS filesystem in the image (use inode:N for an ext unlinked inode)"))
 }
 
 fn extract_at(img: &mut Image, start: u64, _size: u64, inner: &str) -> Option<Vec<u8>> {
@@ -213,7 +219,7 @@ fn fs_at(img: &mut Image, start: u64, size: u64, lines: &mut Vec<String>, idx: u
             let recs = ntfs.records(img, start, 5000);
             lines.push(format!("{prefix} {} MFT records ({} deleted)", recs.len(), recs.iter().filter(|r| !r.1.in_use).count()));
             for (path, r) in recs.iter().take(300) {
-                lines.push(format!("{prefix}   {:<1} {:<58} {:>10}  rec {:>6}  {}", if r.is_dir { "D" } else { "F" }, path, r.size, r.rec_no, r.mtime));
+                lines.push(format!("{prefix}   {:<1} {:<58} {:>10}  rec {:>6}  {}{}", if r.is_dir { "D" } else { "F" }, path, r.size, r.rec_no, r.mtime, if r.streams.is_empty() { String::new() } else { format!("  ADS: {}", r.streams.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")) }));
             }
         }
         return;
@@ -345,6 +351,14 @@ struct Ntfs {
     record_size: usize,
 }
 
+#[derive(Clone)]
+struct NtfsStream {
+    name: String,
+    size: u64,
+    data_runs: Vec<(u64, u64)>,
+    resident: Vec<u8>,
+}
+
 struct NtfsRec {
     rec_no: u32,
     parent: u32,
@@ -355,6 +369,7 @@ struct NtfsRec {
     mtime: String,
     data_runs: Vec<(u64, u64)>,
     resident: Vec<u8>,
+    streams: Vec<NtfsStream>,
 }
 
 impl Ntfs {
@@ -378,13 +393,25 @@ impl Ntfs {
     }
 
     fn read_file(&self, img: &mut Image, start: u64, inner: &str) -> Option<Vec<u8>> {
+        let (base, stream) = match inner.rsplit_once(':') {
+            Some((b, s)) if !s.is_empty() && !b.is_empty() => (b, Some(s)),
+            _ => (inner, None),
+        };
         let recs = self.records(img, start, 5000);
-        let (_, r) = recs.iter().find(|(p, _)| p.eq_ignore_ascii_case(inner))?;
-        if !r.resident.is_empty() {
-            return Some(r.resident.clone());
+        let (_, r) = recs.iter().find(|(p, _)| p.eq_ignore_ascii_case(base))?;
+        if let Some(stream) = stream {
+            let st = r.streams.iter().find(|s| s.name.eq_ignore_ascii_case(stream))?;
+            return self.read_data(img, start, st.size, &st.data_runs, &st.resident);
+        }
+        self.read_data(img, start, r.size, &r.data_runs, &r.resident)
+    }
+
+    fn read_data(&self, img: &mut Image, start: u64, size: u64, runs: &[(u64, u64)], resident: &[u8]) -> Option<Vec<u8>> {
+        if !resident.is_empty() {
+            return Some(resident.to_vec());
         }
         let mut data = Vec::new();
-        for (lcn, count) in &r.data_runs {
+        for (lcn, count) in runs {
             if let Some(b) = img.read(start + lcn * self.cluster_size, (*count * self.cluster_size).min(16 << 20) as usize) {
                 data.extend_from_slice(&b);
             }
@@ -392,7 +419,7 @@ impl Ntfs {
                 break;
             }
         }
-        data.truncate(r.size as usize);
+        data.truncate(size as usize);
         Some(data)
     }
 
@@ -437,7 +464,7 @@ impl Ntfs {
                     path = format!("{}/{}", p.name, path);
                     parent = p.parent;
                 }
-                (path, NtfsRec { rec_no: r.rec_no, parent: r.parent, name: r.name.clone(), is_dir: r.is_dir, in_use: r.in_use, size: r.size, mtime: r.mtime.clone(), data_runs: r.data_runs.clone(), resident: r.resident.clone() })
+                (path, NtfsRec { rec_no: r.rec_no, parent: r.parent, name: r.name.clone(), is_dir: r.is_dir, in_use: r.in_use, size: r.size, mtime: r.mtime.clone(), data_runs: r.data_runs.clone(), resident: r.resident.clone(), streams: r.streams.clone() })
             })
             .collect();
         out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
@@ -521,6 +548,7 @@ impl Ntfs {
         let mut mtime = String::new();
         let mut data_runs: Vec<(u64, u64)> = Vec::new();
         let mut resident: Vec<u8> = Vec::new();
+        let mut streams: Vec<NtfsStream> = Vec::new();
         let mut p = attrs;
         while p + 8 <= rec.len() {
             let ty = u32le(&rec, p);
@@ -549,6 +577,26 @@ impl Ntfs {
                         }
                     }
                 }
+            } else if ty == 0x80 && name_len > 0 {
+                let noff = u16le(&rec, p + 10) as usize;
+                let units: Vec<u16> = (0..name_len / 2).map(|i| u16le(&rec, p + noff + i * 2)).collect();
+                let name = String::from_utf16_lossy(&units);
+                if !name.is_empty() {
+                    let mut st = NtfsStream { name, size: 0, data_runs: Vec::new(), resident: Vec::new() };
+                    if nonres {
+                        st.size = u64le(&rec, p + 48);
+                        let roff = u16le(&rec, p + 32) as usize;
+                        st.data_runs = runlist(&rec[p..p + len], roff);
+                    } else {
+                        let vlen = u32le(&rec, p + 16) as usize;
+                        let voff = u16le(&rec, p + 20) as usize;
+                        st.size = vlen as u64;
+                        if let Some(v) = rec.get(p + voff..p + voff + vlen) {
+                            st.resident = v.to_vec();
+                        }
+                    }
+                    streams.push(st);
+                }
             } else if ty == 0x80 && name_len == 0 {
                 if nonres {
                     size = u64le(&rec, p + 48);
@@ -568,7 +616,7 @@ impl Ntfs {
         if name.is_empty() {
             return None;
         }
-        Some(NtfsRec { rec_no: 0, parent, name, is_dir, in_use, size, mtime, data_runs, resident })
+        Some(NtfsRec { rec_no: 0, parent, name, is_dir, in_use, size, mtime, data_runs, resident, streams })
     }
 }
 
@@ -1035,6 +1083,79 @@ mod tests {
         img
     }
 
+    /// One FILE record carrying a resident unnamed $DATA and a named resident stream.
+    fn ntfs_record_with_ads() -> Vec<u8> {
+        let mut rec = vec![0u8; 1024];
+        rec[..4].copy_from_slice(b"FILE");
+        rec[4..6].copy_from_slice(&0x30u16.to_le_bytes());
+        rec[6..8].copy_from_slice(&3u16.to_le_bytes());
+        rec[20..22].copy_from_slice(&0x38u16.to_le_bytes());
+        rec[22..24].copy_from_slice(&1u16.to_le_bytes());
+        let mut p = 0x38usize;
+        // $FILE_NAME
+        rec[p..p + 4].copy_from_slice(&0x30u32.to_le_bytes());
+        rec[p + 4..p + 8].copy_from_slice(&112u32.to_le_bytes());
+        rec[p + 8] = 0;
+        rec[p + 9] = 0;
+        rec[p + 16..p + 20].copy_from_slice(&88u32.to_le_bytes());
+        rec[p + 20..p + 22].copy_from_slice(&24u16.to_le_bytes());
+        let v = p + 24;
+        rec[v + 48..v + 56].copy_from_slice(&4u64.to_le_bytes());
+        rec[v + 64] = 11;
+        rec[v + 65] = 0;
+        for (i, c) in "adstest.txt".encode_utf16().enumerate() {
+            rec[v + 66 + i * 2..v + 68 + i * 2].copy_from_slice(&c.to_le_bytes());
+        }
+        p += 112;
+        // unnamed $DATA, resident "main"
+        rec[p..p + 4].copy_from_slice(&0x80u32.to_le_bytes());
+        rec[p + 4..p + 8].copy_from_slice(&32u32.to_le_bytes());
+        rec[p + 8] = 0;
+        rec[p + 9] = 0;
+        rec[p + 16..p + 20].copy_from_slice(&4u32.to_le_bytes());
+        rec[p + 20..p + 22].copy_from_slice(&24u16.to_le_bytes());
+        rec[p + 24..p + 28].copy_from_slice(b"main");
+        p += 32;
+        // named $DATA "secret", resident "hi"
+        rec[p..p + 4].copy_from_slice(&0x80u32.to_le_bytes());
+        rec[p + 4..p + 8].copy_from_slice(&48u32.to_le_bytes());
+        rec[p + 8] = 0;
+        rec[p + 9] = 12;
+        rec[p + 10..p + 12].copy_from_slice(&24u16.to_le_bytes());
+        rec[p + 16..p + 20].copy_from_slice(&2u32.to_le_bytes());
+        rec[p + 20..p + 22].copy_from_slice(&36u16.to_le_bytes());
+        for (i, c) in "secret".encode_utf16().enumerate() {
+            rec[p + 24 + i * 2..p + 26 + i * 2].copy_from_slice(&c.to_le_bytes());
+        }
+        rec[p + 36..p + 38].copy_from_slice(b"hi");
+        p += 48;
+        rec[p..p + 4].copy_from_slice(&0xffff_ffffu32.to_le_bytes());
+        rec[0x30] = 0xaa;
+        rec[0x31] = 0xbb;
+        rec[510] = 0xaa;
+        rec[511] = 0xbb;
+        rec[1022] = 0xaa;
+        rec[1023] = 0xbb;
+        rec
+    }
+
+    #[test]
+    fn ntfs_named_stream() {
+        let mut boot = vec![0u8; 512];
+        boot[3..11].copy_from_slice(b"NTFS    ");
+        boot[11..13].copy_from_slice(&512u16.to_le_bytes());
+        boot[13] = 1;
+        boot[64] = (-10i8) as u8;
+        let n = Ntfs::parse(&boot).expect("ntfs");
+        let r = n.record(&ntfs_record_with_ads()).expect("record");
+        assert_eq!(r.name, "adstest.txt");
+        assert_eq!(r.streams.len(), 1);
+        assert_eq!(r.streams[0].name, "secret");
+        assert_eq!(r.streams[0].resident, b"hi");
+        let mut img = Image::from_bytes(Vec::new());
+        assert_eq!(n.read_data(&mut img, 0, 4, &[], &r.resident).as_deref(), Some(&b"main"[..]));
+    }
+
     #[test]
     fn fat_file_extract() {
         let p = std::env::temp_dir().join(format!("rt-fat-{}.img", std::process::id()));
@@ -1233,6 +1354,24 @@ impl Ext {
         }
     }
 
+    fn read_inode_data(&self, img: &mut Image, start: u64, ino: u32) -> Option<Vec<u8>> {
+        let node = self.inode(img, start, ino)?;
+        if node.mode & 0xf000 != 0x8000 {
+            return None;
+        }
+        let mut data = Vec::new();
+        for b in self.blocks(img, start, &node) {
+            if let Some(chunk) = img.read(start + b * self.bs, self.bs as usize) {
+                data.extend_from_slice(&chunk);
+            }
+            if data.len() > (16 << 20) {
+                break;
+            }
+        }
+        data.truncate(node.size as usize);
+        Some(data)
+    }
+
     fn read_file(&self, img: &mut Image, start: u64, inner: &str) -> Option<Vec<u8>> {
         let mut recs = Vec::new();
         self.walk(img, start, 2, "", 0, &mut recs);
@@ -1393,6 +1532,9 @@ mod ext_tests {
         }
         if let Ok(lines) = super::extract(std::path::Path::new(&p), "hello.txt") {
             println!("extract: {}", lines.iter().take(4).cloned().collect::<Vec<_>>().join(" | "));
+        }
+        if let Ok(lines) = super::extract(std::path::Path::new(&p), "inode:13") {
+            println!("inode: {}", lines.iter().take(5).cloned().collect::<Vec<_>>().join(" | "));
         }
     }
 }
