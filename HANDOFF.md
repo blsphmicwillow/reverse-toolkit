@@ -85,8 +85,11 @@ env RUSTUP_TOOLCHAIN=stable \
   extracts a file from FAT, ext, exFAT or NTFS with a hex and text preview; `inode:N` recovers
   an ext unlinked inode and `path:stream` extracts a named NTFS alternate data stream.
 - Memory images: raw, crash-dump and ELF-core scanner for PE/ELF modules, nearby paths, process
-  names and high-signal strings (`app/src/mem.rs`). Symbol tables are still needed for a full
-  process/token walk.
+  names, complete embedded regf registry hives with autoruns, and high-signal strings
+  (`app/src/mem.rs`). Symbol tables are still needed for a full process/token walk.
+- Registry hives: native regf parser for nk/vk cells, lf/lh/li/ri lists, resident and big-data
+  values, timestamps, typed value rendering and Run/RunOnce/Winlogon/Services/IFEO persistence
+  paths (`app/src/registry.rs`), shown as an analysis tab for .hive/.dat files.
 - Live process/debugger: /proc list, maps, threads, fds, sockets and environment names, x86_64
   ptrace attach with registers/bytes/stack, one-shot software breakpoints with byte restoration,
   and single-step with per-instruction disassembly (`app/src/proc.rs`).

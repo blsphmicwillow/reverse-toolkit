@@ -45,6 +45,21 @@ pub fn scan(path: &Path) -> Result<Vec<String>, String> {
         }
     }
 
+    let hives = find_hives(data, 4);
+    if !hives.is_empty() {
+        lines.push(String::new());
+        lines.push(format!("Registry hives ({})", hives.len()));
+        for (off, r) in &hives {
+            lines.push(format!("  {off:>#10x}  root {:<20} keys {:>5}  values {:>6}", r.root, r.keys, r.values));
+            for a in r.autoruns.iter().take(6) {
+                lines.push(format!("    autorun  {}", a.chars().take(180).collect::<String>()));
+            }
+            if !r.notes.is_empty() {
+                lines.push(format!("    note     {}", r.notes.join("; ")));
+            }
+        }
+    }
+
     let (utf16, ascii) = strings(data);
     let mut processes = BTreeSet::new();
     for (_, s) in &utf16 {
@@ -79,8 +94,25 @@ pub fn scan(path: &Path) -> Result<Vec<String>, String> {
     }
 
     lines.push(String::new());
-    lines.push("Symbol-free pass: modules and strings come from the raw bytes. A Volatility symbol table is still needed for a full process/token/registry walk.".into());
+    lines.push("Symbol-free pass: modules, strings and registry hives come from the raw bytes. A Volatility symbol table is still needed for a full process/token walk.".into());
     Ok(lines)
+}
+
+/// Locate complete registry hives by their regf header and total hbins length.
+fn find_hives(data: &[u8], max: usize) -> Vec<(usize, crate::registry::Report)> {
+    let mut out = Vec::new();
+    let mut p = 0usize;
+    while p + 4 < data.len() && out.len() < max {
+        let Some(i) = data[p..].windows(4).position(|w| w == b"regf") else { break };
+        let off = p + i;
+        if let Some(n) = crate::registry::hive_len(&data[off..]) {
+            if let Ok(r) = crate::registry::parse(&data[off..off + n], 1500) {
+                out.push((off, r));
+            }
+        }
+        p = off + 4;
+    }
+    out
 }
 
 fn detect(data: &[u8]) -> &'static str {
@@ -364,6 +396,15 @@ mod tests {
         assert_eq!(mods[0].arch, "x64");
         assert!(mods[0].name.to_ascii_lowercase().contains("evil.exe"));
         assert!(exe_name("C:\\Windows\\System32\\evil.exe").is_some());
+    }
+
+    #[test]
+    fn finds_embedded_hive() {
+        let mut img = vec![0u8; 4096];
+        img.extend(crate::registry::test_hive());
+        let hives = find_hives(&img, 4);
+        assert_eq!(hives.len(), 1);
+        assert!(hives[0].1.autoruns.iter().any(|a| a.contains("calc.exe")));
     }
 
     #[test]

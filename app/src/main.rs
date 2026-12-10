@@ -45,6 +45,7 @@ mod llm;
 mod mem;
 mod net;
 mod recon;
+mod registry;
 mod rfid;
 mod sdr;
 mod threatintel;
@@ -101,7 +102,7 @@ struct Builtin {
 }
 
 const BUILTINS: &[Builtin] = &[
-    Builtin { name: "Analyze file", desc: "Static analysis: overview, functions, call graph, disassembly, emulator, symbolic paths, strings, detect, carve, YARA, secrets, packets and flow logs, archives, .NET IL, event logs.", group: "Analysis", key: "analyze" },
+    Builtin { name: "Analyze file", desc: "Static analysis: overview, functions, call graph, disassembly, emulator, symbolic paths, strings, detect, carve, YARA, secrets, packets and flow logs, archives, .NET IL, event logs, registry hives.", group: "Analysis", key: "analyze" },
     Builtin { name: "CyberChef", desc: "Live encoding and decoding recipe with Magic and single-byte XOR brute-force.", group: "Encoding and crypto", key: "chef" },
     Builtin { name: "Crack hash", desc: "Dictionary and incremental cracking for MD5, SHA-1, SHA-256 and NTLM.", group: "Encoding and crypto", key: "crack" },
     Builtin { name: "RSA crypto", desc: "Weak-key attacks: factorisation, small exponent, common modulus, plaintext recovery.", group: "Encoding and crypto", key: "crypto" },
@@ -127,7 +128,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "Host audit", desc: "Endpoint checks: root accounts, SSH policy, wildcard listeners, suspicious processes, cron persistence, SUID binaries, kernel hardening and Docker exposure.", group: "Blue team", key: "host" },
     Builtin { name: "Sigma rules", desc: "Load Sigma YAML rules and match them against an EVTX timeline.", group: "Blue team", key: "sigma" },
     Builtin { name: "Disk image / filesystem", desc: "MBR and GPT partition tables, FAT12/16/32 directory listing, long names, deleted entries and a file timeline.", group: "Forensics", key: "disk" },
-    Builtin { name: "Memory image", desc: "Raw, crash-dump and ELF-core scanner for PE/ELF modules, process paths and high-signal strings.", group: "Forensics", key: "memory" },
+    Builtin { name: "Memory image", desc: "Raw, crash-dump and ELF-core scanner for PE/ELF modules, registry hives, autoruns and high-signal strings.", group: "Forensics", key: "memory" },
     Builtin { name: "Process / debugger", desc: "Live /proc process list, maps, threads, fds and sockets; read-only ptrace attach with registers, RIP and stack.", group: "Forensics", key: "proc" },
     Builtin { name: "Plist / iOS backup", desc: "XML/binary plists, Manifest.db inventory, encryption/passcode/keybag metadata and MVT-style indicators.", group: "Mobile", key: "plist" },
     Builtin { name: "SDR / IQ analyser", desc: "Read cu8, cs8, cs16, cf32 and WAV IQ captures: FFT carriers, occupied bandwidth, spectrum, waterfall and modulation hints.", group: "Hardware", key: "sdr" },
@@ -188,6 +189,7 @@ struct Bundle {
     dex: Option<Result<dex::DexInfo, String>>, // Some only when the file is a DEX
     dotnet: Option<Result<dotnet::Image, String>>, // Some only when the file is a .NET assembly
     evtx: Option<Result<evtx::Log, String>>,      // Some only when the file is a Windows event log
+    registry: Option<Result<registry::Report, String>>, // Some only when the file is a registry hive
     office: Option<Result<office::Document, String>>, // Some only when the file is an OLE document
     uefi: Option<uefi::Firmware>, // Some only when the file holds UEFI firmware volumes
     ioc: ioc::Indicators,
@@ -311,13 +313,14 @@ fn build_bundle(path: PathBuf) -> Result<Bundle, String> {
     let dex = dex::is_dex(&data).then(|| dex::parse(&data, 2000));
     let dotnet = dotnet::is_dotnet(&data).then(|| dotnet::parse(&data, 6000));
     let evtx = evtx::is_evtx(&data).then(|| evtx::parse(&data, 3000));
+    let registry = data.starts_with(b"regf").then(|| registry::parse(&data, 6000));
     let office = office::is_ole(&data).then(|| office::parse(&data, 500));
     let uefi = uefi::is_firmware(&data).then(|| uefi::scan(&data, 200));
     let cg = callgraph::build(&data, &funcs);
     if data.len() > KEEP_DATA_MAX {
         data = Vec::new();
     }
-    Ok(Bundle { report, det, carve, emap, yara, secrets, funcs, cg, dex, dotnet, evtx, office, uefi, ioc, emu, sym, data, pcap, archive, archive_deep })
+    Ok(Bundle { report, det, carve, emap, yara, secrets, funcs, cg, dex, dotnet, evtx, registry, office, uefi, ioc, emu, sym, data, pcap, archive, archive_deep })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -338,6 +341,7 @@ enum Tab {
     Archive,
     Dotnet,
     Evtx,
+    Registry,
 }
 const TABS: &[(Tab, &str)] = &[
     (Tab::Overview, "Overview"),
@@ -356,6 +360,7 @@ const TABS: &[(Tab, &str)] = &[
     (Tab::Archive, "Archive"),
     (Tab::Dotnet, ".NET IL"),
     (Tab::Evtx, "Event log"),
+    (Tab::Registry, "Registry"),
 ];
 
 enum View {
@@ -2068,6 +2073,7 @@ impl Toolkit {
             Tab::Archive => self.tab_archive(b, cx),
             Tab::Dotnet => self.tab_dotnet(b, cx),
             Tab::Evtx => self.tab_evtx(b, cx),
+            Tab::Registry => self.tab_registry(b),
         };
         let name = b.report.path.rsplit(['/', '\\']).next().unwrap_or("file").to_string();
         pane.child(top)
@@ -2280,6 +2286,20 @@ impl Toolkit {
                 "The engine marks stack arguments as symbolic bytes, forks on data-dependent branches, and uses the native SAT solver to produce an input for each feasible path. It never runs the file.",
             ))
             .into_any_element()
+    }
+
+    fn tab_registry(&self, b: &Bundle) -> AnyElement {
+        match &b.registry {
+            None => mono_block(vec!["Not a Windows registry hive (no regf header).".into()]).into_any_element(),
+            Some(Err(e)) => mono_block(vec![e.clone()]).into_any_element(),
+            Some(Ok(r)) => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(heading("Windows registry hive: keys, values and persistence paths"))
+                .child(mono_block(registry::describe(r, 600)))
+                .into_any_element(),
+        }
     }
 
     fn tab_indicators(&self, b: &Bundle) -> AnyElement {
@@ -3323,7 +3343,7 @@ impl Toolkit {
             .child(div().flex().gap_2().child(self.back(cx)).child(button("run-mem", run_label).bg(rgb(th().good_bg)).on_click(cx.listener(|this, _, _, cx| this.start_mem(cx)))))
             .child(div().text_lg().child("Memory image (native)"))
             .child(div().text_sm().text_color(rgb(th().muted)).child(
-                "Volatility / MemProcFS style symbol-free pass: raw physical dumps, Windows crash-dump and hibernation headers, and ELF cores. Finds page-aligned PE and ELF modules, nearby module paths, process executable names and high-signal strings.",
+                "Volatility / MemProcFS style symbol-free pass: raw physical dumps, Windows crash-dump and hibernation headers, and ELF cores. Finds page-aligned PE and ELF modules, nearby module paths, process executable names, complete regf registry hives with Run/Winlogon/Services autoruns, and high-signal strings.",
             ))
             .child(heading("Memory image path - type or Ctrl+V, then Enter"))
             .child(mono_block(vec![format!("{}|", self.mem_input)]))
