@@ -210,8 +210,10 @@ while doing the BlackArch/Kali wave.
 - Mapping is category/name heuristics (`catalog::engine_for_ext`), not a byte-for-byte port of
   every upstream tool. The UI says "mapped: <family>", the engine's capability line, and
   "reference" rather than claiming full parity.
-- The Kali name map now covers 267 of 358 packages; the remaining rows are mostly desktop
-  applications, language runtimes, meta packages and libraries that correctly stay references.
+- Current coverage: BlackArch 2639 of 2863 rows mapped, Kali 267 of 358 packages. The remaining
+  Kali rows are mostly desktop applications, language runtimes, meta packages and libraries;
+  unknown BlackArch rows are specialist automation, honeypot, AI and hardware tools. Packaging
+  prefixes (`python-`, `python2-`, `perl-`, `ruby-`) are normalized before family lookup.
 - Next in this wave: keep replacing reference rows as engine families expand.
 - DEX hardening: the Java view now lifts common opcodes to linear statements and labels, but it
   does not yet structure branches/loops into Java blocks or lift every opcode. Smali remains the

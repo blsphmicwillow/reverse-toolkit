@@ -267,6 +267,15 @@ pub fn engine_for_ext(cat: &str, name: &str, desc: &str) -> Option<Engine> {
     let n = name.to_ascii_lowercase();
     let d = desc.to_ascii_lowercase();
     let hay = format!("{n} {d}");
+    for prefix in ["python2-", "python-", "perl-", "ruby-"] {
+        if let Some(rest) = n.strip_prefix(prefix) {
+            if !rest.is_empty() {
+                if let Some(e) = engine_for_ext(cat, rest, desc) {
+                    return Some(e);
+                }
+            }
+        }
+    }
     // Exact-name families first: Kali's generated rows only have a generic description.
     match n.as_str() {
         "nmap" | "amap" | "arp-scan" | "fping" | "masscan" | "unicornscan" | "pnscan" | "dscan" | "ike-scan" | "netdiscover" | "arpwatch" | "0trace" | "traceroute" | "hping3" | "rustscan" | "naabu" => return Some(PortScan),
@@ -285,7 +294,31 @@ pub fn engine_for_ext(cat: &str, name: &str, desc: &str) -> Option<Engine> {
         "theharvester" | "recon-ng" | "spiderfoot" | "maltego-teeth" | "osrframework" | "cloud-enum" | "dnsmap" | "dnscat2" | "dns2tcp" | "whois" | "dnsrecon" | "amass" | "sublist3r" | "maigret" | "sherlock" => return Some(Recon),
         "azurehound" | "bloodhound" | "bloodhound.py" | "snaffler-ng" | "netexec" | "crackmapexec" | "impacket" | "impacket-scripts" | "evil-winrm-py" | "dploot" | "krbrelayx" | "wmi" | "passing-the-hash" | "chntpw" => return Some(Indicators),
         "kubernetes-helm" | "kustomize" | "cri-tools" | "cilium-cli" | "calico" | "spire" | "cosign" | "slimtoolkit" | "gitleaks" | "docker" => return Some(Cloud),
-        "steghide" | "ciphey" | "cyberchef" | "exe2hexbat" | "snowdrop" => return Some(Chef),
+        "steghide" | "ciphey" | "cyberchef" | "exe2hexbat" | "snowdrop" | "base64dump" | "der-ascii" | "hex2bin" | "aurebeshjs" | "hurl-encoder" | "invoke-obfuscation" | "invoke-cradlecrafter" | "jsfuck" | "pyfuscation" | "qrgen" | "exrex" | "intensio-obfuscator" => return Some(Chef),
+        "de4dot" | "de4dotex" | "ghostpack" | "cpp2il" => return Some(Dotnet),
+        "plutil" => return Some(Plist),
+        "packerid" | "peid" | "hyperion-crypter" | "quicksand-lite" => return Some(Detect),
+        "oledump" | "pdfwalker" | "python-oletools" => return Some(Archive),
+        "amoco" | "barf" | "bindead" | "binflow" | "bvi" | "bgrep" | "bsdiff" | "ecfs" | "eresi" | "expimp-lookup" | "dynamorio" | "cflow" | "agafi" | "bless" | "metame" | "patchkit" | "petools" | "qbdi" | "pin" | "hxd" => return Some(Functions),
+        "h2spec" | "blindsql" | "cms-explorer" | "dorkscout" | "gooscan" | "pastejacker" => return Some(WebCheck),
+        "imagegrep" | "jpegdump" | "pixd" | "imagejs" => return Some(Carve),
+        "githubcloner" | "httprint" | "mwebfp" | "nerva" | "ntp-fingerprint" | "ipcountry" | "mapcidr" | "ipobfuscator" => return Some(Recon),
+        "apt2" | "autopwn" | "brutex" | "autonessus" | "fport" | "ftpmap" | "ddosify" | "bonesi" | "httpbog" | "hulk" | "iaxflood" | "impulse" | "inviteflood" | "nkiller2" | "ntpdos" | "phpstress" | "pwnloris" => return Some(PortScan),
+        "dhcpf" | "dhcdrop" | "mibble" | "mrtparse" | "netripper" | "nfspy" | "nfsshell" => return Some(Packets),
+        "evilgrade" | "evilpdf" | "debinject" => return Some(Exploit),
+        "githound" => return Some(Secrets),
+        "gene" => return Some(Sigma),
+        "fred" | "eraser" => return Some(Disk),
+        "dumpacl" | "gsd" | "gplist" | "gpowned" | "handle" | "dumpusers" | "bloodhound-cli" | "bqm" | "hexodus" | "hekatomb" | "finduncommonshares" | "mimikatz" | "kekeo" | "juicy-potato" | "ldapmonitor" | "pingcastle" | "nishang" | "powershdll" | "powerlessshell" | "pre2k" | "pstoreview" | "msvpwn" | "mssqlrelay" | "lethalhta" | "pygpoabuse" | "netexec-pingcastle" | "crackmapexec-pingcastle" | "nxcrypt" | "persistencesniper" | "minikerberos" => return Some(Indicators),
+        "dsd" | "fakeap" | "minimodem" => return Some(Sdr),
+        "bopscrk" | "lyricpass" | "mentalist" | "mutator" | "narthex" | "pydictor" | "pass-station" => return Some(Crack),
+        "ent" => return Some(Crypto),
+        "minidump" | "procdump" => return Some(Memory),
+        "proctal" | "plumber.py" | "pyrasite" => return Some(Proc),
+        "lorg" | "malice" | "pulledpork" => return Some(Sigma),
+        "intelmq" => return Some(ThreatIntel),
+        "ms-sys" => return Some(Disk),
+        "local-php-security-checker" | "njsscan" | "phpstan" | "mosca" => return Some(Detect),
         "7zip" | "unar" | "unrar-nonfree" | "msitools" | "oletools" => return Some(Archive),
         "asleap" | "cowpatty" | "cupid-wpa" | "wpa-sycophant" | "redfang" | "berate-ap" | "routerkeygenpc" => return Some(Sdr),
         "adaptixc2" | "cymothoa" | "isr-evilgrade" | "starkiller" | "atomic-operator" => return Some(Exploit),
@@ -455,6 +488,12 @@ mod tests {
         println!("unmapped {} / {}", un.len(), kali.len());
         for t in un.iter().take(400) {
             println!("{} | {}", t.tool.name, t.tool.desc.chars().take(90).collect::<String>());
+        }
+        let ba = parse_extended(include_str!("../catalog-blackarch.txt"));
+        let unm: Vec<&ExtTool> = ba.iter().filter(|t| t.tool.engine.is_none()).collect();
+        println!("BLACKARCH unmapped {} / {}", unm.len(), ba.len());
+        for t in unm.iter().take(250) {
+            println!("{} | {} | {}", t.tool.name, t.category, t.tool.desc.chars().take(70).collect::<String>());
         }
     }
 
