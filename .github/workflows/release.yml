@@ -166,6 +166,7 @@ jobs:
             name: reverse-toolkit
             version: "$VERSION"
             origin: misc/reverse-toolkit
+            prefix: /usr/local
             comment: "Native reverse engineering and security toolkit"
             maintainer: "blsphmicwillow"
             www: "https://github.com/blsphmicwillow/reverse-toolkit"

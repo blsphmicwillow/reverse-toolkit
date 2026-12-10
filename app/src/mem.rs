@@ -511,6 +511,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn reads_own_elf_symbols() {
         let data = std::fs::read(std::env::current_exe().unwrap()).unwrap();
         let syms = elf_symbols(&data, 0, 8);

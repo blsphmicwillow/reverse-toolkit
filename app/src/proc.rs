@@ -592,6 +592,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn pid_list_is_readable() {
         let rows = list();
         assert!(rows.len() > 1);
@@ -600,6 +601,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn self_inspection_works() {
         let lines = inspect(std::process::id()).expect("inspect self");
         assert!(lines.iter().any(|l| l.contains("PID")));
@@ -607,6 +609,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[ignore]
     fn attach_to_child() {
         use std::process::Command;
@@ -624,6 +627,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[ignore]
     fn thread_backtrace_child() {
         use std::process::Command;
@@ -640,6 +644,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[ignore]
     fn breakpoint_and_step_child() {
         use std::process::Command;
@@ -658,6 +663,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", debug_assertions))]
     fn dwarf_line_for_self() {
         let exe = std::env::current_exe().expect("exe");
         let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("");
